@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.apk binary
+*.jpg binary
+*.pdf binary
+*.png binary
+*.stl binary
+*.ttf binary

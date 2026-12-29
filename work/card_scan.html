@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRISM 棱镜 · 电脑试扫</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;background:#192634;color:#ebf6fe}
+body{margin:0;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px clamp(20px,4vw,74px);flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:13px}
+.logo b{font:700 21px/1 Arial,sans-serif;letter-spacing:.17em}
+.logo span{border-left:1px solid #50606d;padding-left:16px;letter-spacing:.09em;color:#bed8e7;font-size:14px}
+p{margin:0;line-height:1.7;font-size:15px;color:#d5e7f4}
+p strong{font-weight:600;color:#ffc36d}
+main{min-height:260px;position:relative;overflow:hidden;background-color:#778d9b;
+background-image:radial-gradient(ellipse at 39% 34%,#bed0dd61,#485f764d 75%,#28405680),linear-gradient(#dbe6eb22 1px,transparent 1px),linear-gradient(90deg,#dbe6eb22 1px,transparent 1px);background-size:auto,60px 60px,60px 60px;display:grid;place-items:center}
+main>svg{position:absolute;inset:0;margin:auto;filter:drop-shadow(4px 8px 6px #1424384f);width:100%;height:100%}
+button,input{font:inherit;cursor:pointer;accent-color:#ffc069}
+button{border:1px solid #577284;background:#213444;border-radius:50px;color:#e5f2ff;padding:9px 21px}
+button:hover{background:#304a61}button:focus-visible,input:focus-visible{outline:3px solid #ffbf63;outline-offset:3px}
+.tools{display:flex;gap:16px;align-items:center;font-size:14px}
+input{width:clamp(88px,12vw,184px);margin:0}
+output{min-width:40px;color:#ffc36d;font:16px monospace}
+footer p{font-size:14px;color:#b8d2e3}
+:fullscreen header,:fullscreen footer p,:fullscreen .tools>:not(button){display:none}
+:fullscreen footer{position:absolute;right:0;bottom:0;z-index:1}
+:fullscreen body{display:block}
+:fullscreen main{height:100svh}
+@media(max-width:850px){header,footer{padding:12px 20px;gap:9px} p,footer p{font-size:13px}.tools{gap:11px}}
+@media(max-height:500px){header p,footer p{display:none} header,footer{padding-block:8px}}
+</style>
+<header>
+<div class="logo">
+<svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke-linejoin="round" stroke-linecap="round">
+<path d="M12 7L26 4L29 7V25L26 28L12 25" stroke="#b7eaff" stroke-width="2.4"/>
+<path d="M8 7H3V25H8" stroke="#fff" stroke-width="4"/>
+<path d="M10 16H13L16 11L20 20L22 16H25" stroke="#ffbf63" stroke-width="2.2"/></svg>
+<b>PRISM</b><span>电脑试扫　/　80 mm 卡片</span></div>
+<p>在手机上打开「棱镜 AR」，点<strong>「开启相机」</strong>，横屏对准两个方码。</p>
+</header>
+<main>
+<svg id="scene" viewBox="-65 -80 296 160" xmlns="http://www.w3.org/2000/svg" aria-label="模拟真实卡片的双码标靶，02 在上，03 在下">
+<defs>
+<linearGradient id="rim"><stop stop-color="#404852"/><stop offset=".16" stop-color="#222a35"/><stop offset=".84" stop-color="#18202a"/><stop offset="1" stop-color="#0b121a"/></linearGradient>
+</defs>
+<g id="target">
+<rect x="-51" y="-69" width="68" height="138" rx="3.88" fill="url(#rim)"/>
+<path d="M-40 -52L-34 -58L-28 -52M-36 -50H-32" fill="none" stroke="#0b1219" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+<image x="-15" y="-67" width="30" height="30" href="data:image/png;base64,TOPPAPER"/>
+<image x="-15" y="37" width="30" height="30" href="data:image/png;base64,BOTPAPER"/>
+</g>
+</svg>
+</main>
+<footer>
+<p>屏幕会从卡片右侧展开。看不全时，稍微后退或缩小图案。</p>
+<div class="tools">
+<label for="size">图案大小</label>
+<input id="size" type="range" min="45" max="110" value="100" step="5">
+<output id="scale" for="size">100%</output>
+<button type="button" id="full">全屏试扫</button>
+</div>
+</footer>
+<script>
+const size=document.getElementById('size'), full=document.getElementById('full')
+size.oninput=()=>{
+  const n=Number(size.value)/100
+  document.getElementById('scene').setAttribute('viewBox',[83-148/n,-80/n,296/n,160/n].join(' '))
+  document.getElementById('scale').textContent=size.value+'%'
+}
+full.onclick=async()=>{
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen()
+    else await document.documentElement.requestFullscreen()
+  }catch{full.textContent='请按 F11'}
+}
+document.onfullscreenchange=()=>{full.textContent=document.fullscreenElement?'退出全屏':'全屏试扫'}
+</script>
+</html>

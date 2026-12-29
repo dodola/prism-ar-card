@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棱镜 AR · 80 mm 卡片制作指南</title>
+<style>
+*{box-sizing:border-box}body{background:#0d1722;color:#e9f5ff;margin:0;font:16px/1.82 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}main{width:min(1080px,91vw);margin:auto}a,button{color:#ffd080;text-underline-offset:4px}a:hover{text-decoration-thickness:2px}button:focus-visible,a:focus-visible{outline:2px solid #ffbd65;outline-offset:5px}a,button{touch-action:manipulation}b{color:#f2fbff}header,nav,.row,.visual{display:flex;align-items:center;justify-content:space-between;gap:18px}header{border-bottom:1px solid #395267;padding:22px 0;color:#cde2f2}header strong{letter-spacing:.2em;font:bold 21px/1.1 Arial;letter-spacing:.16em;color:#fff}.num{font:600 13px/1.4 Consolas,monospace;letter-spacing:.1em;color:#ffc975}.hero{margin:32px 0 24px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(28px,4vw,42px);letter-spacing:.02em;line-height:1.25;margin:5px 0}h2{font-size:22px;line-height:1.45;letter-spacing:.02em;margin:5px 0 13px}p{color:#c0d5e3;margin:7px 0}.go{color:#141f2b;background:#ffcb76;display:inline-block;padding:9px 20px;text-decoration:none;border-radius:9px;font-weight:bold;white-space:nowrap}.go:hover{background:#ffdb9d}.outline{border:1px solid #798e9c;color:#e4f1fb;background:transparent}.outline:hover{background:#22384a}.viewer{margin:0;border:1px solid #486174;overflow:hidden;border-radius:16px;background:#142331}img{width:100%;display:block}.viewer img{aspect-ratio:13/6;object-fit:cover}nav{padding:10px 23px;flex-wrap:wrap;gap:6px}nav div{display:flex;gap:18px}button{background:none;color:#b4cfdf;border:none;border-bottom:2px solid transparent;padding:5px 3px;font:inherit;font-size:15px;cursor:pointer}button[aria-pressed=true]{color:#ffce81;border-color:currentColor}#cap{font-size:14px;color:#c4d9e8}section{display:grid;grid-template-columns:1fr 1fr;gap:7%;padding:32px 0;align-items:center;border-bottom:1px solid #33495a}figure{margin:0}figcaption{font-size:14px;color:#abc5d5;text-align:center;margin:10px 0 0}section img{border-radius:10px}.spec{padding:12px 0 4px;border-top:1px solid #395064;display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin:17px 0 0}.spec span{color:#bdd5e7;font-size:14px;white-space:nowrap}.spec b{font:700 19px/1.3 Consolas,monospace;margin-right:4px}.buttons{display:flex;gap:14px;flex-wrap:wrap;font-size:15px}.step-list{margin:10px 0 6px;padding-left:22px;color:#c4d9e8}.step-list li{margin:6px 0}.step-list li::marker{color:#ffcb70}.tag-sheet{width:min(100%,365px);justify-self:center}.tag-sheet img{image-rendering:pixelated;border-radius:8px}footer{padding:20px 0 36px;font-size:14px;color:#97adbb}
+@media(max-width:740px){section{grid-template-columns:1fr;gap:18px;padding:24px 0}.hero{margin-top:18px}.go{font-size:14px;padding:7px 12px}header{padding:14px 0}header strong{font-size:18px}header .num{font-size:11px}nav{padding:11px 14px}nav div{gap:14px}#cap{font-size:13px}.spec{gap:12px}section p,li{font-size:15px}h2{font-size:21px}.buttons{gap:10px}}
+</style></head><body>
+<main>
+<header><strong>PRISM</strong><span class="num">AR CARD　/　ANDROID 2.0</span></header>
+<div class="row hero"><div><h1>棱镜 AR 卡片</h1><p>一张薄卡，两枚方码。横握手机，从卡片右侧展开玻璃屏。</p></div>
+<div class="buttons"><a class="go" href="Prism-2.0.apk" download>安卓安装包 ↓</a><a class="go outline" href="Scan-Card.html">电脑试扫 ↗</a></div></div>
+<figure class="viewer">
+<img src="Card-Clock.png" id="display" alt="卡片上展开时钟的安卓模拟器截图">
+<nav aria-label="预览画面"><div><button aria-pressed="true">时钟</button><button aria-pressed="false">秒表</button><button aria-pressed="false">扫描</button><button aria-pressed="false">卡片原图</button></div><span id="cap" aria-live="polite">安卓模拟器截图 · 时间、日期与电量跟随手机</span></nav>
+</figure>
+<section>
+<div><span class="num">01　/　CARD</span><h2>打印圆角薄卡</h2>
+<p>在切片软件中打开 <a href="Prism-Card-80mm.stl">卡片 STL</a>，单位选毫米，缩放设为 100%。建议用深色哑光 PLA，背面贴平台，双槽和箭头朝上。可用 0.2 mm 层高、3 道墙，无需支撑。</p>
+<div class="spec"><span><b>80</b>mm 长</span><span><b>39.42</b>mm 宽</span><span><b>2</b>mm 厚</span></div></div>
+<div><span class="num">02　/　LABEL</span><h2>一张标签印两枚码</h2>
+<p>白色哑光标签纸设为 <b>40 × 30 mm</b>，用 <a href="Prism-Card-Labels-40x30.pdf">PDF 裁切稿</a> 按实际尺寸打印，关闭适应页面和镜像。若软件只收图片，请导入 <a href="Prism-Card-Labels-40x30.png">PNG 整版</a>，把整张图设为 40 × 30 mm。</p>
+<div class="spec"><span><b>17.39</b>mm 方贴</span><span><b>13.91</b>mm 黑框</span><span><b>1.74</b>mm 白边</span></div></div>
+</section>
+<section>
+<figure class="tag-sheet"><a href="Prism-Card-Labels-40x30.png"><img src="Prism-Card-Labels-40x30.png" alt="标签左 02 上、右 03 下，均保持箭头朝上"></a><figcaption>这是排版示意。打印请打开原文件，勿缩放网页截图。</figcaption></figure>
+<div><span class="num">03　/　ASSEMBLY</span><h2>先贴上码，再裁下码</h2>
+<ol class="step-list">
+<li>卡片竖放，小箭头朝上。沿左侧 <b>02</b> 虚线裁下方贴，保留黑框外完整的白边。编号和箭头在裁切线外。</li>
+<li>保持图案原来的朝向，贴到卡片<b>右上槽</b>。再裁 <b>03</b>，贴进<b>右下槽</b>。两枚都居中贴平，避免气泡。</li>
+<li>码心相距 <b>60.29 mm</b>。对照<a href="Card-Assembly.png">装配图</a>检查方向，拿卡时捏住左侧空白区。</li>
+</ol></div></section>
+<section><div><span class="num">04　/　LIVE VIEW</span><h2>让屏幕跟着卡片移动</h2>
+<p>把 <a href="Prism-2.0.apk">Prism-2.0.apk</a> 传到安卓手机安装。打开「棱镜 AR」，点「开启相机」并允许本次取景。画面在本机处理。也可先在电脑打开<a href="Scan-Card.html">试扫页</a>，用手机扫屏幕上的卡片。</p>
+<p>横握手机，先从约 <b>25 cm</b> 处试扫。把卡片放在画面偏左的位置，给右侧留出足够空间。让两码同时清楚入镜。若识别不稳，避开反光并检查白边、贴码方向和对焦。</p>
+</div>
+<div><span class="num">05　/　CONTROLS</span><h2>轻点隐藏，长按对比</h2>
+<p>左右滑动切换时钟、秒表和扫描。轻点画面可隐藏或恢复按钮，长按可看原图。</p>
+<p>秒表在进入该模式且双码锁定后开始计时，换页继续。先暂停再归零可停在零点。返回预览会重置秒表。</p>
+<p>把物体放在卡片右侧，可查看随画面变化的边缘和亮度点阵。扫描只做图像轮廓显示，不测量深度。</p>
+</div></section>
+<footer>PRISM 2.0　·　支持 Android 8.0 及以上　·　兼容原 138 mm 双码版　·　<a href="Card-Notices.txt">开源许可与素材来源</a></footer>
+</main>
+<script>
+const screens=[
+["Clock","安卓模拟器截图 · 时间、日期与电量跟随手机"],
+["Timer","安卓模拟器截图 · 指针走一圈为一分钟"],
+["Scan","安卓模拟器截图 · 齿轮样件的图像轮廓"],
+["Assembly","装配渲染图 · 02 在右上，03 在右下"]]
+const image=document.getElementById("display"), caption=document.getElementById("cap"), buttons=[...document.querySelectorAll("nav button")]
+buttons.forEach((button,index)=>button.onclick=()=>{
+ buttons.forEach((b,i)=>b.setAttribute("aria-pressed",String(i===index)))
+ image.src="Card-"+screens[index][0]+".png"
+ caption.textContent=screens[index][1]
+ image.alt=screens[index][1]
+})
+</script></body></html>
