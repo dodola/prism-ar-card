@@ -133,18 +133,53 @@ struct SearchIndex {
         return best<65 && (best<.81*second || best<32)?first:-1;
     }
 };
+// A whole-card check for artwork with too few reliable corners for ORB.
+// Keep brightness and contrast out of the comparison. Only accept a unique
+// match, including its rotation, then refine from the original sensor pixels.
+constexpr int thumbEdge=36;
+Mat signature(const Mat& image){
+    Mat thumb;
+    cv::resize(image,thumb,{thumbEdge,thumbEdge},0,0,cv::INTER_AREA);
+    cv::GaussianBlur(thumb,thumb,{3,3},.75);
+    cv::Scalar m,s;cv::meanStdDev(thumb,m,s);
+    if(s[0]<5.)return {};
+    Mat a;thumb.convertTo(a,CV_32F,1./s[0],-m[0]/s[0]);
+    cv::max(a,-2.6,a);cv::min(a,2.6,a);
+    a-=cv::mean(a)[0];cv::normalize(a,a);
+    return a;
+}
+// Band-pass response for a second pass when glare changes the contrast
+// of the full image, or motion blur removes the sharpest features.
+Mat band(const Mat& in){
+    Mat base,detail;
+    cv::GaussianBlur(in,detail,cv::Size(7,7),1.65);
+    cv::blur(detail,base,cv::Size(21,21));
+    Mat diff,spread;
+    cv::absdiff(base,detail,diff);
+    cv::blur(diff,spread,cv::Size(13,13));
+    for(int j=0;j<in.rows;j++){
+        uchar *q=detail.ptr<uchar>(j);
+        const uchar *m=base.ptr<uchar>(j),*s=spread.ptr<uchar>(j);
+        for(int i=0;i<in.cols;++i)
+            q[i]=cv::saturate_cast<uchar>(128+28*(int(q[i])-m[i])/(int(s[i])+4));
+    }
+    return detail;
+}
 struct Face {
     int id=0;
     float aspect=1;
-    Mat descriptors,patch;
+    Mat descriptors,patch,thumb,little;
     Points locations,anchors,coords,outline;
-    std::vector<Mat> pyramid;
+    std::vector<Mat> pyramid,soft;
     SearchIndex index;
     double mean=0,contrast=0;
     Face(int tag,const Mat& im):id(tag),aspect(float(im.cols)/im.rows) {
+        thumb=signature(im);
+        little=atSize(im,62);
+        cv::GaussianBlur(little,little,{5,5},1.15);
         auto orb=cv::ORB::create(415,1.25f,5,8,0,2,cv::ORB::HARRIS_SCORE,31,7);
         // Synthetic affine views account for horizontal, vertical and diagonal foreshortening.
-        for(auto view:std::initializer_list<cv::Vec3f>{{166,1,0},{280,1,0},{470,1,0},
+        for(auto view:std::initializer_list<cv::Vec3f>{{130,1,0},{166,1,0},{280,1,0},{470,1,0},
                   {340,.56f,0},{346,.55f,90},{360,.47f,42},{360,.47f,-42},
                   {455,.34f,0},{462,.34f,90},{228,.42f,0},{228,.42f,90}}) {
             Mat a=atSize(im,int(view[0]));
@@ -196,9 +231,79 @@ struct Face {
             if(anchors.size()>=62)break;
         }
         outline={{-.5f,-.5f},{patch.cols-.5f,-.5f},{patch.cols-.5f,patch.rows-.5f},{-.5f,patch.rows-.5f}};
+        cv::buildOpticalFlowPyramid(band(patch),soft,{17,17},2,true,cv::BORDER_REFLECT_101,cv::BORDER_CONSTANT,false);
         cv::buildOpticalFlowPyramid(patch,pyramid,{13,13},2,true,cv::BORDER_REFLECT_101,cv::BORDER_CONSTANT,false);
     }
 };
+// Check the proposed pose against the original artwork, including regions
+// that did not produce correspondences. Tracking a few highlights or a
+// repeated local pattern can give a plausible homography on the wrong plane.
+struct Evidence {
+    double tone=0,edge=0,local=0;
+    int visible=0,hits=0,regions=0;
+    bool reliable()const{
+        if(visible<3||hits<3||regions<2)return false;
+        if(regions==2 && visible>=10 && hits<=visible/2 && tone<.72)return false;
+        double fraction=double(hits)/visible;
+        // Similar light/dark regions alone cannot establish alignment. On
+        // repetitive patterns a shift of one row can preserve almost all tone.
+        if(edge<.25*tone && local<.54)return false;
+        return (tone>.50 && edge>.30 && fraction>=.32) ||
+               (local>.44 && edge>.20 && fraction>=.46) ||
+               (tone>.72 && local>.49 && fraction>=.47);
+    }
+};
+Evidence inspect(const Face& face,const Mat& image,const Points& q){
+    const Mat& ref=face.little;
+    const int w=ref.cols,h=ref.rows;
+    if(w<12||h<12||q.size()!=4)return {};
+    const cv::Point2f canonical[4]={{-.5f,-.5f},{w-.5f,-.5f},{w-.5f,h-.5f},{-.5f,h-.5f}};
+    Mat observed;
+    cv::warpPerspective(image,observed,cv::getPerspectiveTransform(canonical,q.data()),ref.size(),
+        cv::INTER_LINEAR|cv::WARP_INVERSE_MAP,cv::BORDER_REPLICATE);
+    cv::GaussianBlur(observed,observed,{5,5},1.08);
+    struct Cell {
+        double x=0,y=0,xx=0,yy=0,xy=0,aa=0,bb=0,ab=0,n=0;
+        void add(const Cell& c){
+            x+=c.x;y+=c.y;xx+=c.xx;yy+=c.yy;xy+=c.xy;
+            aa+=c.aa;bb+=c.bb;ab+=c.ab;n+=c.n;
+        }
+        double varX() const{return xx-x*x/n;}
+        double varY() const{return yy-y*y/n;}
+        double corr() const{return (xy-x*y/n)/std::sqrt(std::max(1.,varX()*varY()));}
+        double gradient() const{return ab/std::sqrt(std::max(1.,aa*bb));}
+    } total;
+    Evidence e;
+    bool supported[4]={};
+    for(int j=0;j<4;++j)for(int i=0;i<4;++i){
+        Cell cell;
+        int end=1+(i+1)*(w-2)/4;
+        for(int v=1+j*(h-2)/4;v<1+(j+1)*(h-2)/4;++v){
+            const auto *a=ref.ptr<uchar>(v),*b=observed.ptr<uchar>(v);
+            const auto *up=ref.ptr<uchar>(v-1),*down=ref.ptr<uchar>(v+1);
+            const auto *above=observed.ptr<uchar>(v-1),*below=observed.ptr<uchar>(v+1);
+            for(int u=1+i*(w-2)/4;u<end;++u){
+                int x=a[u],y=b[u],ax=a[u+1]-a[u-1],ay=down[u]-up[u],
+                    bx=b[u+1]-b[u-1],by=below[u]-above[u];
+                cell.x+=x;cell.y+=y;cell.xx+=x*x;cell.xy+=x*y;cell.yy+=y*y;
+                cell.aa+=ax*ax+ay*ay;cell.bb+=bx*bx+by*by;cell.ab+=ax*bx+ay*by;
+                ++cell.n;
+            }
+        }
+        total.add(cell);
+        if(cell.varX()<cell.n*10.)continue;
+        ++e.visible;
+        if(cell.varY()<cell.n*3.)continue;
+        double quality=.55*cell.corr()+.45*cell.gradient();
+        e.local+=quality;
+        if(quality>.40){
+            ++e.hits;supported[(j/2)*2+i/2]=true;
+        }
+    }
+    e.tone=total.corr();e.edge=total.gradient();e.local/=std::max(1,e.visible);
+    for(bool b:supported)e.regions+=b;
+    return e;
+}
 struct Fit {
     int id=0;
     float aspect=1;
@@ -219,12 +324,12 @@ bool saneQuad(const Points& q,double minArea,double maxEdge) {
 
 // Refit a physically plausible pose. Extrapolating an unconstrained homography
 // over the full width of the floating screen amplifies sub-pixel corner noise.
-bool fitPose(Fit& f,const Points& ref,const Points& frame,const Matx33d& camera,const Fit* prev) {
+bool fitPose(Fit& f,const Points& ref,const Points& frame,const Matx33d& camera,const Fit* prev,bool temporal=true) {
     const bool flow=prev!=nullptr;
     const int minimum=flow?7:9;
     if(int(ref.size())<minimum) return false;
     Mat mask;
-    Mat H=cv::findHomography(ref,frame,cv::RANSAC,flow?2.6:3.4,mask,flow?65:440,.988);
+    Mat H=cv::findHomography(ref,frame,flow?cv::RANSAC:cv::USAC_FAST,flow?2.6:3.4,mask,flow?65:440,.988);
     if(H.empty())return false;
     std::vector<cv::Point3f> object;
     for(size_t i=0;i<ref.size();++i) if(mask.ptr<unsigned char>()[i]) {
@@ -239,10 +344,35 @@ bool fitPose(Fit& f,const Points& ref,const Points& frame,const Matx33d& camera,
     cv::perspectiveTransform(physical,corners,H);
     double limit=std::max(camera(0,2),camera(1,2))*3.0;
     if(!saneQuad(corners,1900,limit))return false;
-    if(flow) {f.r=prev->r;f.t=prev->t;}
-    if(!cv::solvePnP(object,f.dst,camera,cv::noArray(),f.r,f.t,flow,cv::SOLVEPNP_ITERATIVE))return false;
+    if(!cv::solvePnP(object,f.dst,camera,cv::noArray(),f.r,f.t,false,cv::SOLVEPNP_ITERATIVE))return false;
     Matx33d R;
     cv::Rodrigues(f.r,R);
+    // With a nearly planar front view, two different tilts may fit the
+    // same feature points. The wrong branch can displace the far end of
+    // the HUD by a card width even when the local reprojection looks good.
+    if(temporal && prev && prev->t[2]>.19 && prev->card.size()==4){
+        Matx33d prior;
+        cv::Rodrigues(prev->r,prior);
+        double change=cv::norm(R-prior);
+        if(change>.18){
+            Vec3d altR=prev->r,altT=f.t;
+            if(cv::solvePnP(object,f.dst,camera,cv::noArray(),altR,altT,true,cv::SOLVEPNP_ITERATIVE)){
+                Matx33d alt;cv::Rodrigues(altR,alt);
+                double altChange=cv::norm(alt-prior);
+                if(altChange+.08<change && alt(2,2)>.115 && altT[2]>.19){
+                    auto error=[&](const Vec3d& r,const Vec3d& t){
+                        Points observed;
+                        cv::projectPoints(object,r,t,camera,cv::noArray(),observed);
+                        return move(observed,f.dst);
+                    };
+                    double tolerance=std::min(.95,.0038*cv::norm(corners[0]-corners[3]));
+                    if(error(altR,altT)<error(f.r,f.t)+tolerance){
+                        R=alt;f.r=altR;f.t=altT;
+                    }
+                }
+            }
+        }
+    }
     if(!(f.t[2]>.19 && R(2,2)>.115)) return false;
     auto project=[&](P p) {
         Vec3d pos=R*Vec3d(p.x,p.y,0)+f.t;
@@ -265,12 +395,12 @@ bool fitPose(Fit& f,const Points& ref,const Points& frame,const Matx33d& camera,
     return true;
 }
 class Tracker {
-    cv::Ptr<cv::ORB> live=cv::ORB::create(970,1.25f,5,11,0,2,cv::ORB::FAST_SCORE,31,8);
+    cv::Ptr<cv::ORB> live=cv::ORB::create(1360,1.23f,6,10,0,2,cv::ORB::FAST_SCORE,31,6);
     Mat previous,warped;
     cv::Rect crop;
     cv::Size sensor;
     Fit last;
-    Points display,velocity;
+    Points display,velocity,priorStep;
     double lastSeen=-1,dt=0,scale=1,scaleY=1;
     int roundRobin=0;
     bool valid=false;
@@ -278,9 +408,13 @@ class Tracker {
         for(auto& f:faces)if(f.id==id)return &f;
         return nullptr;
     }
+    bool verified(const Mat& im,const Fit& fit)const{
+        auto face=current(fit.id);
+        return face && inspect(*face,im,fit.card).reliable();
+    }
     // Re-anchor to the original reference on every frame. Warping just the
     // projected surface allows subpixel flow without any full-frame pyramids.
-    bool direct(const Mat& im,const Matx33d& camera,double now,Fit& f,const Fit* prior=nullptr) {
+    bool direct(const Mat& im,const Matx33d& camera,double now,Fit& f,const Fit* prior=nullptr,bool soft=false,bool smear=false) {
         auto& priorFit=prior?*prior:last;
         auto face=current(priorFit.id);
         if(!face || face->anchors.size()<10)return false;
@@ -299,17 +433,41 @@ class Tracker {
         Points next,obs,ref;
         std::vector<unsigned char> status;
         std::vector<float> errors;
-        cv::calcOpticalFlowPyrLK(face->pyramid,warped,face->anchors,next,status,errors,{13,13},2,
+        if(soft)warped=band(warped);
+        int win=soft?17:13;
+        std::vector<Mat> adapted;
+        if(smear){
+            // Estimate the weak gradient direction in rectified space. Simulate
+            // exposure blur on the clean reference rather than sharpening noisy pixels.
+            Mat gx,gy;
+            cv::Sobel(warped,gx,CV_32F,1,0);cv::Sobel(warped,gy,CV_32F,0,1);
+            double a=gx.dot(gx),b=gx.dot(gy),c=gy.dot(gy);
+            double strength=std::hypot(a-c,2*b)/(a+c+1);
+            if(strength<.14)return false;
+            double angle=.5*std::atan2(2*b,a-c)+CV_PI*.5;
+            int radius=cvRound(std::min(12.,5.+strength*10));
+            Mat kernel=Mat::zeros(2*radius+1,2*radius+1,CV_32F);
+            cv::Point center(radius,radius),d(cvRound(radius*std::cos(angle)),cvRound(radius*std::sin(angle)));
+            cv::line(kernel,center-d,center+d,cv::Scalar(1));
+            kernel/=cv::sum(kernel)[0];
+            Mat blurred;
+            cv::filter2D(face->patch,blurred,-1,kernel);
+            cv::buildOpticalFlowPyramid(band(blurred),adapted,{win,win},2,true,cv::BORDER_REFLECT_101,cv::BORDER_CONSTANT,false);
+        }
+        cv::calcOpticalFlowPyrLK(smear?adapted:soft?face->soft:face->pyramid,warped,face->anchors,next,status,errors,{win,win},2,
             cv::TermCriteria(cv::TermCriteria::COUNT|cv::TermCriteria::EPS,10,.05));
         for(size_t i=0;i<next.size();++i) {
             P p=next[i];
             if(!status[i] || errors[i]>26 || cv::norm(p-face->anchors[i])>29)continue;
             ref.push_back(face->coords[i]);obs.push_back(p);
         }
-        if(obs.size()<std::max<size_t>(9,next.size()/4))return false;
+        if(obs.size()<std::max<size_t>(9,next.size()/(soft?6:4)))return false;
         cv::perspectiveTransform(obs,obs,H);
         f.id=priorFit.id;f.aspect=priorFit.aspect;
-        return fitPose(f,ref,obs,camera,&priorFit);
+        // An initial search result is a fitting seed, not an observation from
+        // a previous frame. It must not bias the first refined pose.
+        bool temporal=valid && last.id==priorFit.id && now>lastSeen;
+        return fitPose(f,ref,obs,camera,&priorFit,temporal) && verified(im,f);
     }
     // Sudden jumps outside the predicted patch use one local pyramid before
     // falling back to recognition. Its area is limited to the previous card.
@@ -332,10 +490,246 @@ class Tracker {
         f.id=last.id;f.aspect=last.aspect;
         return fitPose(f,ref,cur,camera,&last);
     }
+    // Rescue a blurred or rapidly translated face in its own coordinate system.
+    // Estimate translation at low resolution, then validate an affine alignment
+    // against the registered artwork, never an accumulated copy of the last frame.
+    bool relocate(const Mat& im,const Matx33d& camera,double now,Fit& out) {
+        auto face=current(last.id);if(!face||face->little.empty())return false;
+        double span=cv::norm(last.card[0]-last.card[3]);
+        if(span<30 || now-lastSeen>.21)return false;
+        const Mat& ref=face->little;
+        const int w=ref.cols,h=ref.rows;
+        Points box={{0,0},{float(w-1),0},{float(w-1),float(h-1)},{0,float(h-1)}};
+        Points predicted=last.card;
+        if(velocity.size()==4&&dt>.001){
+            double lead=std::min(1.55,(now-lastSeen)/dt);
+            for(int i=0;i<4;i++)predicted[i]+=velocity[i]*lead;
+        }
+        if(!saneQuad(predicted,1200,std::max(im.cols,im.rows)*1.4))predicted=last.card;
+        auto H=cv::getPerspectiveTransform(box,predicted);
+        Matx33d offset(1,0,-w,0,1,-h,0,0,1);
+        Mat scan;
+        cv::warpPerspective(im,scan,H*offset,{3*w,3*h},cv::INTER_LINEAR|cv::WARP_INVERSE_MAP,cv::BORDER_REPLICATE);
+        cv::GaussianBlur(scan,scan,{5,5},1.15);
+        if(!scan.isContinuous())return false;
+        int cx=std::max(2,w/10),cy=std::max(2,h/10);
+        cv::Rect mid(cx,cy,w-cx*2,h-cy*2);
+        Mat target=ref(mid),result;
+        cv::matchTemplate(scan,target,result,cv::TM_CCOEFF_NORMED);
+        double peak=0;cv::Point best;
+        cv::minMaxLoc(result,nullptr,&peak,nullptr,&best);
+        if(!std::isfinite(peak))return false;
+        if(peak<.55){
+            Mat aux=band(ref),other;
+            cv::matchTemplate(band(scan),aux(mid),other,cv::TM_CCOEFF_NORMED);
+            result=result*.45+other*.55;
+            cv::minMaxLoc(result,nullptr,&peak,nullptr,&best);
+        }
+        if(peak<.27)return false;
+        int x=best.x-cx,y=best.y-cy;
+        int ox=std::max(0,std::min(2*w,x)),oy=std::max(0,std::min(2*h,y));
+        if(std::abs(x-ox)>4||std::abs(y-oy)>4)return false;
+        Matx33d shift(1,0,ox-w,0,1,oy-h,0,0,1);
+        Mat roi=scan(cv::Rect(ox,oy,w,h));
+        if(peak>.32){
+            Fit coarse=last,detail;
+            cv::perspectiveTransform(box,coarse.card,H*shift);
+            if(direct(im,camera,now,detail,&coarse,true)){out=std::move(detail);return true;}
+        }
+        Mat affine=Mat::eye(2,3,CV_32F);
+        double ecc;
+        try{
+            ecc=cv::findTransformECC(ref,roi,affine,cv::MOTION_AFFINE,
+                cv::TermCriteria(cv::TermCriteria::COUNT|cv::TermCriteria::EPS,12,.0006),cv::noArray(),3);
+        }catch(const cv::Exception&){return false;}
+        if(!std::isfinite(ecc)||ecc<.56)return false;
+        float *a=affine.ptr<float>();
+        if(a[0]<.57||a[4]<.57||a[0]>1.55||a[4]>1.55||std::abs(a[1])>.62||std::abs(a[3])>.62)return false;
+        Matx33d tweak(a[0],a[1],a[2],a[3],a[4],a[5],0,0,1);
+        Mat corrected=H*shift*tweak;
+        Fit seed=last;
+        cv::perspectiveTransform(box,seed.card,corrected);
+        if(!saneQuad(seed.card,1500,std::max(im.cols,im.rows)*1.4))return false;
+        Fit finer;
+        if(direct(im,camera,now,finer,&seed)){out=std::move(finer);return true;}
+        finer=Fit();
+        if(direct(im,camera,now,finer,&seed,true)){out=std::move(finer);return true;}
+        if(ecc<.75)return false;
+        Points coords,raw,aligned;
+        for(int j=0;j<4;++j)for(int i=0;i<5;++i){
+            coords.emplace_back((i*.2f-.4f)*face->aspect,j*.26f-.39f);
+            raw.emplace_back((i*.2f+.1f)*(w-1),(j*.26f+.11f)*(h-1));
+        }
+        cv::perspectiveTransform(raw,aligned,corrected);
+        Fit fit;fit.id=face->id;fit.aspect=face->aspect;
+        if(!fitPose(fit,coords,aligned,camera,&last)||!verified(im,fit))return false;
+        out=std::move(fit);return true;
+    }
+
+    bool byOutline(const Mat& image,const Matx33d& camera,Fit& result) {
+        Mat scaled=atSize(image,std::min(704,std::max(image.cols,image.rows)));
+        cv::GaussianBlur(scaled,scaled,{3,3},.83);
+        double factor=double(image.cols)/scaled.cols;
+        Mat edges,binary;
+        cv::Canny(scaled,edges,28,72);
+        cv::morphologyEx(edges,edges,cv::MORPH_CLOSE,cv::getStructuringElement(cv::MORPH_RECT,{3,3}));
+        int tested=0;
+        const float n=thumbEdge;
+        const Points box={{-.5f,-.5f},{n-.5f,-.5f},{n-.5f,n-.5f},{-.5f,n-.5f}};
+        // Keep work bounded on cluttered tables.
+        double baseline=cv::mean(scaled)[0];
+        for(int pass=0;pass<7 && tested<18;++pass){
+            if(pass==0)binary=edges;
+            else{
+                double offset=pass==1?-27:pass==2?27:pass==3?-55:pass==4?55:pass==5?-12:12;
+                cv::threshold(scaled,binary,std::max(16.,std::min(239.,baseline+offset)),255,cv::THRESH_BINARY);
+            }
+            std::vector<std::vector<cv::Point>> contours;
+            if(pass>0){
+                cv::Mat element=cv::getStructuringElement(cv::MORPH_RECT,{5,5});
+                cv::morphologyEx(binary,binary,pass%2?cv::MORPH_CLOSE:cv::MORPH_OPEN,element);
+            }
+            cv::findContours(binary,contours,cv::RETR_LIST,cv::CHAIN_APPROX_SIMPLE);
+            for(auto& contour:contours){
+                if(contour.size()<4||tested>=18)continue;
+                double size=cv::contourArea(contour);
+                if(size<1050||size>.88*scaled.total())continue;
+                std::vector<cv::Point> hull,poly;
+                cv::convexHull(contour,hull);
+                if(cv::contourArea(hull)>size*1.35)continue;
+                cv::approxPolyDP(hull,poly,.028*cv::arcLength(hull,true),true);
+                if(poly.size()!=4 || cv::contourArea(poly)<.76*size)continue;
+                Points quad;
+                for(auto p:poly)quad.emplace_back(float((p.x+.5)*factor-.5),float((p.y+.5)*factor-.5));
+                if(cv::contourArea(quad,true)<0)std::reverse(quad.begin(),quad.end());
+                if(!saneQuad(quad,2000,std::max(image.cols,image.rows)*1.2))continue;
+                ++tested;
+                Mat small;
+                cv::warpPerspective(scaled,small,cv::getPerspectiveTransform(quad,box)*
+                    Matx33d(factor,0,(factor-1)*.5,0,factor,(factor-1)*.5,0,0,1),{thumbEdge,thumbEdge});
+                Mat sig=signature(small);if(sig.empty())continue;
+                double high=0,other=0;int rotation=0;
+                const Face* chosen=nullptr;
+                for(int r=0;r<4;r++){
+                    for(auto& face:faces){
+                        if(face.thumb.empty())continue;
+                        double score=face.thumb.dot(sig);
+                        if(score>high){other=high;high=score;chosen=&face;rotation=r;}
+                        else if(score>other)other=score;
+                    }
+                    cv::rotate(sig,sig,cv::ROTATE_90_COUNTERCLOCKWISE);
+                }
+                if(!chosen || high<.74 || high-other<.065)continue;
+                std::rotate(quad.begin(),quad.begin()+rotation,quad.end());
+                Fit attempt;attempt.id=chosen->id;attempt.aspect=chosen->aspect;
+                float a=chosen->aspect*.5f;
+                Points src={{-a,-.5f},{a,-.5f},{a,.5f},{-a,.5f}}, points,seen;
+                auto H=cv::getPerspectiveTransform(src,quad);
+                for(int j=0;j<4;j++)for(int k=0;k<4;k++)points.emplace_back((k/3.f-.5f)*2*a,j/3.f-.5f);
+                cv::perspectiveTransform(points,seen,H);
+                if(!fitPose(attempt,points,seen,camera,nullptr))continue;
+                Fit refined;
+                if(direct(image,camera,0,refined,&attempt)){
+                    result=std::move(refined);return true;
+                }
+                if(high<.84 || !verified(image,attempt))continue;
+                result=std::move(attempt);return true;
+            }
+        }
+        return false;
+    }
+    // Near-frontal artwork can have a few correct matches in one narrow
+    // strip. Use them only to seed a similarity, never to declare a lock.
+    bool fromSimilarity(const Mat& image,const Matx33d& camera,const Face& face,
+                        const Points& source,const Points& dest,Fit& best) {
+        if(source.size()<6)return false;
+        Mat inliers;
+        Mat affine=cv::estimateAffinePartial2D(source,dest,inliers,cv::RANSAC,4.5,130,.98,5);
+        if(affine.empty()||cv::countNonZero(inliers)<5)return false;
+        Fit seed;seed.id=face.id;seed.aspect=face.aspect;
+        float a=face.aspect*.5f;
+        Points box={{-a,-.5f},{a,-.5f},{a,.5f},{-a,.5f}};
+        cv::transform(box,seed.card,affine);
+        if(!saneQuad(seed.card,1900,std::max(image.cols,image.rows)*1.4))return false;
+        Fit pose;
+        if(!direct(image,camera,0,pose,&seed)){
+            pose=Fit();
+            if(!direct(image,camera,0,pose,&seed,true))return false;
+        }
+        best=std::move(pose);return true;
+    }
+    // Some prints (a single logo on a clear object, for example) have
+    // distinctive silhouettes but few repeatable ORB corners. Limit a global
+    // thumbnail search to one reference and a few scales per lost frame.
+    unsigned scanCursor=0;
+    static Mat detailMap(const Mat& image){
+        Mat smooth,mean,detail,energy;
+        cv::GaussianBlur(image,smooth,{5,5},1.1);
+        smooth.convertTo(smooth,CV_32F);
+        cv::blur(smooth,mean,{13,13});
+        detail=smooth-mean;
+        cv::blur(cv::abs(detail),energy,{9,9});
+        cv::divide(detail,energy+4.,detail);
+        cv::max(detail,-2.5,detail);cv::min(detail,2.5,detail);
+        return detail;
+    }
+    bool byTexture(const Mat& im,const Matx33d& camera,Fit& best){
+        const unsigned turn=scanCursor++;
+        const Face& face=faces[turn%faces.size()];
+        if(face.anchors.size()<10)return false;
+        Mat reduced=atSize(im,256);
+        Mat field=detailMap(reduced);
+        double sx=double(im.cols)/field.cols,sy=double(im.rows)/field.rows;
+        // Cycle through upright scales first. On the remaining passes
+        // allow a little camera roll without blocking a full frame on it.
+        constexpr int sizes[]={40,82,26, 32,64,103, 50,128,70, 42,88,60};
+        int pass=int(turn/faces.size()%5);
+        int group=std::min(3,pass);
+        double angle=pass==3?11.:pass==4?-11.:0.;
+        double bestScore=0;
+        Fit seed;seed.id=face.id;seed.aspect=face.aspect;
+        for(int k=0;k<3;++k){
+            int span=sizes[3*group+k];
+            Mat sample=atSize(face.patch,span);
+            int w=sample.cols,h=sample.rows;
+            if(w>field.cols||h>field.rows||std::min(w,h)<18)continue;
+            int p=std::max(1,cvRound(std::min(w,h)*.08));
+            Mat normalized=detailMap(sample),scores;
+            Mat rotation;
+            if(angle){
+                rotation=cv::getRotationMatrix2D(P((w-1)*.5f,(h-1)*.5f),angle,1.);
+                Mat tilted;
+                cv::warpAffine(normalized,tilted,rotation,normalized.size());
+                normalized=tilted;
+            }
+            cv::matchTemplate(field,normalized(cv::Rect(p,p,w-2*p,h-2*p)),scores,cv::TM_CCOEFF_NORMED);
+            double peak;
+            cv::Point loc;
+            cv::minMaxLoc(scores,nullptr,&peak,nullptr,&loc);
+            // Small windows give higher accidental peaks.
+            double rank=peak*std::min(1.,span/57.);
+            if(peak<.35||rank<std::max(.285,bestScore))continue;
+            bestScore=rank;
+            seed.card={{-.5f,-.5f},{w-.5f,-.5f},{w-.5f,h-.5f},{-.5f,h-.5f}};
+            if(angle)cv::transform(seed.card,seed.card,rotation);
+            for(auto& pt:seed.card){
+                pt.x=float((loc.x-p+pt.x+.5)*sx-.5);
+                pt.y=float((loc.y-p+pt.y+.5)*sy-.5);
+            }
+        }
+        if(seed.card.empty())return false;
+        Fit pose;
+        if(!direct(im,camera,0,pose,&seed)){
+            pose=Fit();
+            if(!direct(im,camera,0,pose,&seed,true))return false;
+        }
+        best=std::move(pose);
+        return true;
+    }
     bool acquire(const Mat& im,const Matx33d& camera,Fit& best) {
         Mat d;Keys k;
         live->detectAndCompute(im,cv::noArray(),k,d);
-        if(d.rows<11)return false;
+        if(d.rows<11)return byOutline(im,camera,best) || byTexture(im,camera,best);
         struct Candidate {
             size_t index=0;
             Points ref,cur;
@@ -354,18 +748,28 @@ class Tracker {
                 c.ref.push_back(face.locations[i]);c.cur.push_back(k[qi].pt);
                 c.count+=distance<43?3:1;
             }
-            if(c.ref.size()>=11)choices.push_back(std::move(c));
+            if(c.ref.size()>=6)choices.push_back(std::move(c));
         }
         roundRobin=int((roundRobin+budget)%faces.size());
         std::sort(choices.begin(),choices.end(),[](const Candidate& a,const Candidate& b){return a.count>b.count;});
         for(auto& c:choices) {
             const auto& face=faces[c.index];
             Fit trial;trial.id=face.id;trial.aspect=face.aspect;
-            if(fitPose(trial,c.ref,c.cur,camera,nullptr) && trial.score>best.score)
+            if(fitPose(trial,c.ref,c.cur,camera,nullptr) && trial.score>best.score && verified(im,trial))
                 best=std::move(trial);
             if(best.score>=8)break;
         }
-        return best.id>0;
+        // The measured physical contour is a stronger perspective cue than
+        // a similarity seeded by features concentrated along a single edge.
+        if(best.id>0 || byOutline(im,camera,best))return true;
+        {
+            int tries=0;
+            for(auto& c:choices){
+                if(++tries>3)break;
+                if(fromSimilarity(im,camera,faces[c.index],c.ref,c.cur,best))return true;
+            }
+        }
+        return byTexture(im,camera,best);
     }
     static void thin(Fit& f) {
         if(f.src.size()<=68)return;
@@ -392,7 +796,10 @@ public:
     }
     int track(Mat input,double focal,double now,float* out) {
         if(faces.empty())return 0;
-        if(sensor!=input.size()) {valid=false;last=Fit();sensor=input.size();}
+        if(sensor!=input.size() || now<=lastSeen || now-lastSeen>.21) {
+            valid=false;last=Fit();sensor=input.size();
+            previous.release();velocity.clear();priorStep.clear();dt=0;
+        }
         int longest=std::max(input.cols,input.rows);
         Mat im=longest>1280?atSize(input,1280):input;
         scale=double(input.cols)/im.cols;
@@ -406,7 +813,28 @@ public:
             if(locked){
                 Fit refined;
                 if(direct(im,camera,now,refined,&fit))fit=std::move(refined);
+                else locked=verified(im,fit);
             }
+        }
+        if(!locked && valid) {
+            fit=Fit();locked=direct(im,camera,now,fit,nullptr,true);
+        }
+        if(!locked && valid && priorStep.size()==4 && dt>.001 && now>lastSeen) {
+            // On a sharp turn also try the last measured speed without acceleration.
+            float ratio=float(std::min(1.65,(now-lastSeen)/dt));
+            Fit seed=last;
+            double adjustment=0;
+            for(int i=0;i<4;++i){
+                seed.card[i]+=priorStep[i]*(.85f*ratio);
+                adjustment+=cv::norm(velocity[i]-priorStep[i]*.85f);
+            }
+            if(adjustment>3){
+                fit=Fit();locked=direct(im,camera,now,fit,&seed,true);
+            }
+        }
+        if(!locked && valid)locked=relocate(im,camera,now,fit);
+        if(!locked && valid && dt>.001 && now-lastSeen<.1) {
+            fit=Fit();locked=direct(im,camera,now,fit,nullptr,true,true);
         }
         if(!locked) {
             fit=Fit();
@@ -422,15 +850,24 @@ public:
             if(continuous) {
                 double d=move(fit.card,last.card);
                 double h=cv::norm(fit.card[0]-fit.card[3]);
-                float mix=float(std::min(1.,.15+56.0*d/h));
-                velocity.resize(4);
-                dt=now-lastSeen;
+                float mix=float(std::min(1.,.23+76.0*d/h));
+                // Use a bounded acceleration term only at matching frame rates.
+                double step=now-lastSeen;
+                bool extrapolate=priorStep.size()==4 && dt>.001 && step>.65*dt && step<1.45*dt;
+                velocity.resize(4);priorStep.resize(4);
                 for(int i=0;i<4;++i) {
-                    velocity[i]=(fit.card[i]-last.card[i])*.85f;
+                    P delta=fit.card[i]-last.card[i];
+                    velocity[i]=delta*(d>h*.13?.975f:.85f);
+                    if(extrapolate && d>h*.13){
+                        P accel=delta-priorStep[i]*float(step/dt);
+                        velocity[i]+=accel*float(std::min(.71,d*.32/(cv::norm(accel)+.01)));
+                    }
+                    priorStep[i]=delta;
                     float amount=(i==0||i==3)?std::min(1.f,mix+.18f):mix;
                     display[i]+=(fit.panel[i]-display[i])*amount;
                 }
-            } else {display=fit.panel;velocity.clear();dt=0;}
+                dt=step;
+            } else {display=fit.panel;velocity.clear();priorStep.clear();dt=0;}
             crop=cv::boundingRect(fit.card);
             int pad=std::max(38,std::min(135,std::max(crop.width,crop.height)/3));
             crop=(crop+cv::Size(2*pad,2*pad)-cv::Point(pad,pad))&cv::Rect(0,0,im.cols,im.rows);
@@ -444,7 +881,7 @@ public:
             }
             out[8]=float(1-gap/.16);
         }
-        valid=locked;
+        valid=locked || last.id>0;
         for(int i=0;i<4;++i){
             out[2*i]=float(display[i].x*scale);
             out[2*i+1]=float(display[i].y*scaleY);

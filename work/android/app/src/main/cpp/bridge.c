@@ -10,6 +10,7 @@ extern void *create_track(void);
 extern void free_detector(void *);
 extern void free_track(void *);
 extern int find_pair(void *,unsigned char *,int,int,int,float *);
+extern int find_pair_local(void *,const unsigned char *,int,int,int,const float *,float *);
 extern int track_pair(void *,const float *,int,int,int,double,double,float *);
 extern void *art_create(void);
 extern void art_destroy(void*);
@@ -21,7 +22,11 @@ extern int art_corners(const unsigned char*,int,int,int,float*);
 extern void *finger_create(const unsigned char*,int,const unsigned char*,int);
 extern void finger_destroy(void*);
 extern int finger_find(void*,const unsigned char*,int,int,int,int,float*);
-typedef struct {void *det,*tr,*art; int faceCount,tagHeld,turn;} State;
+typedef struct {
+    void *det,*tr,*art;
+    int faceCount,artHeld,tagHeld,turn,tagWidth,tagHeight,tagMiss;
+    float tagBox[16];
+} State;
 jlong JFUNC(open)(JNIEnv *env,jclass c){
     State *s=calloc(1,sizeof(State));
     if(!s)return 0;
@@ -86,11 +91,28 @@ static inline void pixel(uint8_t *dst,int l,int r,int g,int b){
     const int y=(l-16)*298+128;
     dst[0]=sat((y+r)>>8);dst[1]=sat((y+g)>>8);dst[2]=sat((y+b)>>8);dst[3]=255;
 }
+// Only bypass discovery on a nearly uniform image. Keep the normal loss
+// handling while a card or the original marker pair is fading out.
+static int hasContrast(const uint8_t *y,int w,int h,int stride){
+    int lo=255,hi=0;
+    for(int j=3;j<h;j+=7){
+        const uint8_t *line=y+(size_t)j*stride;
+        for(int i=3;i<w;i+=7){
+            const int v=line[i];
+            if(v<lo)lo=v;
+            if(v>hi)hi=v;
+            if(hi-lo>=14)return 1;
+        }
+    }
+    return 0;
+}
 static int analyze(JNIEnv *env,jlong p,uint8_t *y,int w,int h,int stride,jdouble f,jdouble t,jfloatArray arr){
     State *s=(State*)(intptr_t)p;
     float a[16]={0},b[9]={0};
-    if(s->faceCount>0 && !s->tagHeld){
+    int textured=hasContrast(y,w,h,stride);
+    if(s->faceCount>0 && !s->tagHeld && (textured || s->artHeld)){
         int state=art_track(s->art,y,w,h,stride,f,t,b);
+        s->artHeld=state>0;
         if(state>0){
             (*env)->SetFloatArrayRegion(env,arr,0,9,b);
             if(!art_card(s->art,a))memset(a,0,8*sizeof(float));
@@ -99,15 +121,43 @@ static int analyze(JNIEnv *env,jlong p,uint8_t *y,int w,int h,int stride,jdouble
         }
     }
     int mask=0;
-    if(!s->faceCount || s->tagHeld || s->turn++%2==0)mask=find_pair(s->det,y,w,h,stride,a);
+    if(textured && (!s->faceCount || s->tagHeld || s->turn++%2==0)){
+        if(s->tagHeld && s->tagWidth==w && s->tagHeight==h && !s->tagMiss)
+            mask=find_pair_local(s->det,y,w,h,stride,s->tagBox,a);
+        else
+            mask=find_pair(s->det,y,w,h,stride,a);
+    }
     int lock=track_pair(s->tr,a,mask,w,h,f,t,b);
+    // A failed local decode is never reused as a fresh pose. Let the existing
+    // short occlusion bridge expire normally, and search globally next frame.
+    s->tagMiss=lock!=2;
+    if(lock==2){
+        memcpy(s->tagBox,a,sizeof(s->tagBox));
+        s->tagWidth=w;s->tagHeight=h;
+    }
     s->tagHeld=lock>0;
     (*env)->SetFloatArrayRegion(env,arr,0,9,b);
     (*env)->SetFloatArrayRegion(env,arr,9,16,a);
     return 4*lock+mask;
 }
-jint JFUNC(frame)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jobject Y,jobject U,jobject V,
-    jint sy,jint su,jint sv,jint pu,jint pv,jdouble f,jdouble t,jfloatArray arr){
+// Detach the luma plane before the camera buffer is returned to the HAL.
+jboolean JFUNC(copyGray)(JNIEnv *e,jclass c,jobject src,jobject dst,jint w,jint h,jint stride){
+    uint8_t *a=(*e)->GetDirectBufferAddress(e,src),*b=(*e)->GetDirectBufferAddress(e,dst);
+    if(!a||!b||w<1||h<1||stride<w||
+       (*e)->GetDirectBufferCapacity(e,src)<(jlong)(h-1)*stride+w||
+       (*e)->GetDirectBufferCapacity(e,dst)<(jlong)w*h)return JNI_FALSE;
+    if(stride==w)memcpy(b,a,(size_t)w*h);
+    else for(int j=0;j<h;j++)memcpy(b+j*w,a+j*stride,w);
+    return JNI_TRUE;
+}
+jint JFUNC(track)(JNIEnv *e,jclass c,jlong p,jobject gray,jint w,jint h,jdouble f,jdouble t,jfloatArray arr){
+    uint8_t *y=(*e)->GetDirectBufferAddress(e,gray);
+    if(!p||!y||w<1||h<1||(*e)->GetDirectBufferCapacity(e,gray)<(jlong)w*h||
+       !arr||(*e)->GetArrayLength(e,arr)<25)return -1;
+    return analyze(e,p,y,w,h,w,f,t,arr);
+}
+jint JFUNC(convert)(JNIEnv *e,jclass c,jobject bitmap,jobject Y,jobject U,jobject V,
+    jint sy,jint su,jint sv,jint pu,jint pv){
     AndroidBitmapInfo info;
     if(AndroidBitmap_getInfo(e,bitmap,&info)!=0||info.format!=ANDROID_BITMAP_FORMAT_RGBA_8888)return -1;
     int w=info.width,h=info.height;
@@ -130,8 +180,7 @@ jint JFUNC(frame)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jobject Y,jobject U,
         }
     }
     AndroidBitmap_unlockPixels(e,bitmap);
-    if(!p)return 0;  // Registration only, without running either detector.
-    return analyze(e,p,y,w,h,sy,f,t,arr);
+    return 0;
 }
 // The in-app sample goes through exactly the same detector as the Y plane.
 jint JFUNC(sample)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jdouble f,jfloatArray arr){

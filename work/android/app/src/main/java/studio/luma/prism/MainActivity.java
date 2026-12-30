@@ -27,7 +27,10 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
     private final View[] underlines=new View[7];
     private Stage stage;
     private FrameLayout toolbar;
-    private TextView mode,hint,swap,flip,air,shutter;
+    private TextView mode,hint,swap,flip,air,shutter,brand,engineButton;
+    private TrackingMode tracking;
+    private boolean closingFeed,reopen;
+    private long badgeUpdate;
     private View topTools,menu;
     private CameraFeed camera;
     private AirPointer pointer;
@@ -114,13 +117,21 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
             toolbar.setPadding(d==null?0:d.getSafeInsetLeft(),d==null?0:d.getSafeInsetTop(),d==null?0:d.getSafeInsetRight(),d==null?0:d.getSafeInsetBottom());
             fit(v.getWidth());return insets;
         });
-        TextView brand=label("PRISM",19,WHITE);brand.setTypeface(Typeface.createFromAsset(getAssets(),"Rajdhani-Bold.ttf"));brand.setLetterSpacing(.14f);
+        tracking=new TrackingMode(this,this::changeTracking);
+        brand=label("PRISM",19,WHITE);brand.setTypeface(Typeface.createFromAsset(getAssets(),"Rajdhani-Bold.ttf"));brand.setLetterSpacing(.14f);
         icon(brand,"prism",WHITE,26);brand.setMinHeight(dp(44));
         mode=label("卡片预览",12,WHITE);mode.setShadowLayer(4,0,1,0xaa07121e);
         mode.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        View line=new View(this);line.setBackgroundColor(0x77fffefe);
-        place(row(brand,line,mode),TOP|LEFT,18,9);
-        TextView info=button("","info",false,v->guide());info.setContentDescription("使用说明");
+        engineButton=label("",12,WHITE);engineButton.setMinHeight(dp(40));engineButton.setWidth(dp(82));
+        style(engineButton,false);
+        engineButton.setFocusable(true);
+        engineButton.setOnClickListener(v->{resetAir();tracking.show(false);});
+        place(row(brand,engineButton,mode),TOP|LEFT,18,9);
+        TextView info=button("","info",false,v->guide());info.setContentDescription("使用说明，长按切换取景性能数据");
+        info.setOnLongClickListener(v->{
+            toast(stage.meter.toggle()?"取景性能数据已开启":"取景性能数据已关闭");
+            stage.invalidate();return true;
+        });
         TextView hide=button("","hide",false,v->toggleBars());hide.setContentDescription("隐藏控件，轻触画面恢复");
         TextView cards=button("卡片库","cards",false,v->openLibrary());
         air=button("隔空","point",false,v->toggleAir());air.setContentDescription("隔空点击");
@@ -173,7 +184,15 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
                 cell.getLayoutParams().width=per;cell.requestLayout();tab.setTextSize(per<dp(43)?10:13);
             }
         }
-        int max=Math.min(dp(196),Math.max(dp(40),inner-topTools.getMeasuredWidth()-dp(165)));
+        int available=inner-topTools.getMeasuredWidth()-dp(52);
+        boolean compact=available<dp(265);
+        if(compact!=(brand.getText().length()==0)){
+            brand.setText(compact?"":"PRISM");icon(brand,"prism",WHITE,26);
+        }
+        int max=Math.min(dp(196),available-dp(compact?123:201));
+        brand.setVisibility(available<dp(122)?View.GONE:View.VISIBLE);
+        mode.setVisibility(!capturing&&max<dp(43)?View.GONE:View.VISIBLE);
+        max=Math.max(dp(45),max);
         if(mode.getMaxWidth()!=max)mode.setMaxWidth(max);
     }
     private boolean gesture(MotionEvent e){
@@ -229,7 +248,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
     }
 
     private void guide(){
-        String note="横握手机，把竖直卡片放在镜头偏左的位置。内置 M5Stack 蓝色正面打开时钟，白色背面打开扫描。白色背面建议至少占画面高度的三分之一，尽量别遮住上下文字。也支持原版 02、03 双码。\n\n在「卡片库」中拍摄或导入清晰的卡面。拖动四角贴合图案外边缘，校正朝向，给每一面选择打开时的功能。同一张卡可另录背面。图片和便签只存在这部手机上。\n\n「调节」可以拖动显示区域、拉动四角或双指缩放。材质和闪卡强度按卡面分别保存。实时取景会在调节时定格。\n\n「插件」可以导入本机 JSON 文件。选择插件后点「启用」临时体验，点「设为此面默认」让它随卡面打开。同一插件导入更高版本即可更新。\n\n左右滑动切换功能。轻点投影中的按钮操作，轻点别处隐藏或恢复控件，长按查看原图。\n\n开启「隔空」后，让整只手入镜，只伸食指，其余手指收起。对准按钮停留 "+SECONDS[speed]+" 秒，圆环填满就触发。移开手指再继续。长按「隔空」可以调整停留时长。请保持卡面清晰，避免手掌盖住卡片。输入文字和设置时长仍用手机触控。";
+        String note="横握手机，把竖直卡片放在镜头偏左的位置。内置 M5Stack 蓝色正面打开时钟，白色背面打开扫描。白色背面建议至少占画面高度的三分之一，尽量别遮住上下文字。也支持原版 02、03 双码。\n\n点左上角的引擎按钮切换跟踪方式。自动融合会尝试启用 ARCore 和 OpenCV。双引擎取景时，「视觉」表示只采用 OpenCV 定位，「ARCore」表示空间跟踪接手，「融合」表示使用两路定位。移动卡片前先让整个图案清晰入镜。\n\n长按右上角的说明按钮，在实时取景时显示或隐藏性能数据。预览是收到相机帧到应用绘制的耗时，跟踪是识别耗时，位置帧差是画面和最近一次测量的时间差。\n\n在「卡片库」中拍摄或导入清晰的卡面。拖动四角贴合图案外边缘，校正朝向，给每一面选择打开时的功能。同一张卡可另录背面。知道图案实宽时，可在卡片库点「图宽 · 自动」，填入毫米数帮助 ARCore 更快定位。图片和便签保存在本机。\n\n「调节」可以拖动显示区域、拉动四角或双指缩放。材质和闪卡强度按卡面分别保存。实时取景会在调节时定格。\n\n「插件」可以导入本机 JSON 文件。选择插件后点「启用」临时体验，点「设为此面默认」让它随卡面打开。同一插件导入更高版本即可更新。\n\n左右滑动切换功能。轻点投影中的按钮操作，轻点别处隐藏或恢复控件，长按查看原图。\n\n开启「隔空」后，让整只手入镜，只伸食指，其余手指收起。对准按钮停留 "+SECONDS[speed]+" 秒，圆环填满就触发。移开手指再继续。长按「隔空」可以调整停留时长。请保持卡面清晰，避免手掌盖住卡片。输入文字和设置时长仍用手机触控。";
         new AlertDialog.Builder(this).setTitle("棱镜 AR   /   使用说明").setMessage(note).setPositiveButton("知道了",null).show();
     }
     private CardStore.Face opposite(){
@@ -244,6 +263,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
         hint.setText(msg);hint.setVisibility(msg.isEmpty()?View.GONE:View.VISIBLE);
     }
     private void restyle(){
+        engineButton.setVisibility(capturing?View.GONE:View.VISIBLE);badge();
         topTools.setVisibility(capturing?View.GONE:View.VISIBLE);
         menu.setVisibility(capturing?View.GONE:View.VISIBLE);
         shutter.setVisibility(capturing?View.VISIBLE:View.GONE);
@@ -309,7 +329,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
     }
     private void freeze(){
         stage.removeCallbacks(showSource);
-        if(camera!=null){camera.stop();camera=null;}
+        releaseFeed();
         closePointer();
     }
     private void unfreeze(){
@@ -399,7 +419,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
         if(checkSelfPermission(CAMERA)==PackageManager.PERMISSION_GRANTED){
             stopFeed();previewEpoch++;capturing=capture;
             stage.covered=false;
-            if(!capture){live=true;managing=false;carryId=stage.page==6?activeId:null;}
+            if(!capture){tracking.retry();live=true;managing=false;carryId=stage.page==6?activeId:null;}
             stage.clear(false);stage.registering=capturing;
             restyle();if(resumed)startFeed();
         }else if(denied && !shouldShowRequestPermissionRationale(CAMERA)){
@@ -419,23 +439,64 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
             if(captureRequest)library.cancelInput();else{airEnabled=false;restyle();}
         }
     }
+    private void badge(){
+        String value=tracking.badge();
+        engineButton.setText(value+" ▾");engineButton.setTextColor(tracking.color());
+        engineButton.setContentDescription("跟踪引擎，"+value+"，点按切换");
+    }
+    private void changeTracking(){
+        badge();
+        if(live&&!capturing&&!managing&&!browsing&&resumed&&!isFinishing()){
+            carryId=activeId;stopFeed();startFeed();
+        }
+    }
+    @Override public void spatialReady(CameraFeed src,int registered,int count){
+        if(src!=camera)return;
+        tracking.ready(registered,count);badge();
+        Log.i("Prism","ARCore ready "+registered+"/"+count);
+        if(stage.frame==null)message("双引擎已就绪，等待相机画面");
+    }
+    @Override public void unavailable(CameraFeed src,String reason){
+        if(src!=camera)return;
+        tracking.failed(reason);toast(reason+"，已切至 OpenCV");changeTracking();
+    }
     private void startFeed(){
-        if(camera!=null||!resumed||browsing||stage.layout.adjusting||(!capturing&&managing))return;
+        if(camera!=null||!resumed||browsing||stage.layout.adjusting||(!capturing&&(!live||managing)))return;
+        if(closingFeed){reopen=true;return;}
         if(checkSelfPermission(CAMERA)!=PackageManager.PERMISSION_GRANTED){
             if(capturing)endCapture(null);else previewFace(preview);return;
         }
-        current=-1;lockedId="";lastSeen=0;
+        current=-1;lockedId="";lastSeen=0;stage.meter.reset();
         mode.setText(capturing?"拍照录入":"开启中");mode.setTextColor(WHITE);
-        shutter.setEnabled(false);message("正在开启后置相机");
-        camera=new CameraFeed(this,this,capturing);
+        shutter.setEnabled(false);
+        int route=capturing?TrackingMode.CV:tracking.route();
+        if(route==TrackingMode.WAIT){message("");return;}
+        boolean spatial=route==TrackingMode.BOTH;
+        tracking.start(spatial);badge();badgeUpdate=0;
+        message(spatial?"正在启动双引擎并载入卡片库":"正在开启后置相机");
+        camera=new CameraFeed(this,this,capturing,activeId,spatial);
         if(airEnabled&&!capturing)openPointer();
     }
+    // Wait for the previous owner to release the lens, including on rapid
+    // pause/resume, editor return and ARCore -> Camera2 fallback.
+    private void releaseFeed(){
+        reopen=false;
+        if(camera==null)return;
+        CameraFeed old=camera;camera=null;
+        tracking.stop();badge();closingFeed=true;
+        old.stop(()->{
+            closingFeed=false;
+            boolean resume=reopen;reopen=false;
+            if(resume&&!isDestroyed()&&!isFinishing())startFeed();
+        });
+    }
     private void stopFeed(){
-        if(camera!=null){camera.stop();camera=null;stage.frame=null;stage.invalidate();}
+        if(camera!=null){stage.frame=null;stage.invalidate();}
+        releaseFeed();
         closePointer();
     }
     @Override protected void onResume(){
-        super.onResume();resumed=true;stage.sleeping=false;stage.invalidate();
+        super.onResume();resumed=true;tracking.resume();stage.sleeping=false;stage.invalidate();
         if(capturing||(live&&!managing))startFeed();
     }
     @Override protected void onPause(){
@@ -448,7 +509,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
     }
     @Override protected void onDestroy(){
         previewEpoch++;previewLoader.shutdownNow();library.dismiss();shelf.dismiss();stage.widgets.cancel();
-        stopFeed();super.onDestroy();
+        stopFeed();tracking.destroy();super.onDestroy();
     }
     @Override public void onBackPressed(){
         if(capturing){endCapture(null);return;}
@@ -467,6 +528,9 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
         Engine.Frame previous=stage.frame;
         long now=Stage.now();
         CardStore.Face face=f.face()>0&&f.face()<=src.faces.size()?src.faces.get(f.face()-1):null;
+        if(src.spatial&&now>=badgeUpdate&&tracking.measurement((int)f.stats[2])){
+            badgeUpdate=now+160;badge();
+        }
         if(!capturing && f.lock()==2){
             String id=face==null?"pair":face.id;
             if(!lockedId.equals(id)||now-lastSeen>1600){
@@ -477,7 +541,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener,
             }
             lastSeen=now;
         }
-        stage.set(f);src.release(previous);
+        stage.set(f);if(previous!=f)src.release(previous);
         if(airEnabled&&pointer!=null&&stage.interactive()&&!managing&&hasWindowFocus())
             pointer.accept(f,stage.sensorRotation(),serial);
         if(f.state==current)return;

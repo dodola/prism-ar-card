@@ -12,11 +12,15 @@ final class Engine {
     static native long open();
     static native void close(long p);
     static native int sample(long p,Bitmap b,double f,float[] a);
-    static native int frame(long p,Bitmap b,ByteBuffer y,ByteBuffer u,ByteBuffer v,int sy,int su,int sv,int pu,int pv,double f,double time,float[] a);
+    static native int convert(Bitmap b,ByteBuffer y,ByteBuffer u,ByteBuffer v,int sy,int su,int sv,int pu,int pv);
+    static native boolean copyGray(ByteBuffer src,ByteBuffer dst,int w,int h,int stride);
+    static native int track(long p,ByteBuffer gray,int w,int h,double f,double time,float[] a);
     static final class Frame {
         final Bitmap image;
         final float[] v=new float[25];
         final float[] raw=new float[9],card=new float[8];
+        final long[] stats=new long[3]; // pose timestamp, cost, contributing tracker(s)
+        long timeNs,receivedNs,convertedNs,deliveredNs,sensorNs;
         boolean hasCard;
         int state,orientation;
         Frame(Bitmap b){image=b;}

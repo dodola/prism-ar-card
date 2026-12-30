@@ -40,6 +40,7 @@ final class CropView extends View {
         }
         return true;
     }
+    boolean hasProposal(){return proposal!=null;}
     void reset(boolean full){
         float m=full?0:.1f;
         float[] initial=proposal==null||full ? new float[]{w()*m,h()*m,w()*(1-m),h()*m,w()*(1-m),h()*(1-m),w()*m,h()*(1-m)}:proposal;

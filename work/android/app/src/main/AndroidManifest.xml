@@ -1,11 +1,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="studio.luma.prism" android:versionCode="7" android:versionName="4.0">
+    package="studio.luma.prism" android:versionCode="10" android:versionName="5.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <!-- The SDK-only build does not run Gradle's manifest merger. Keep these
+         queries and the installer declarations in sync with com.google.ar:core:1.58.0. -->
+    <queries>
+        <package android:name="com.google.ar.core"/>
+        <package android:name="com.android.vending"/>
+        <intent>
+            <action android:name="com.google.android.play.core.install.BIND_INSTALL_SERVICE"/>
+        </intent>
+    </queries>
     <application android:theme="@style/Theme" android:allowBackup="false" android:icon="@drawable/prism"
         android:label="棱镜 AR" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+        <meta-data android:name="com.google.ar.core" android:value="optional"/>
+        <meta-data android:name="com.google.ar.core.min_apk_version" android:value="262630000"/>
+        <activity android:name="com.google.ar.core.InstallActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:excludeFromRecents="true" android:exported="false"
+            android:launchMode="singleTop" android:theme="@android:style/Theme.Material.Light.Dialog.Alert"/>
         <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true">

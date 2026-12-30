@@ -27,6 +27,16 @@ final class CardStore {
     private static SharedPreferences prefs(Context ctx){
         return ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE);
     }
+    // Each crop may cover a different physical area, even on the same card.
+    static float widthMm(Context ctx,Face face){
+        return prefs(ctx).getFloat("width."+face.id,0);
+    }
+    static void widthMm(Context ctx,Face face,float mm){
+        SharedPreferences.Editor edit=prefs(ctx).edit();
+        if(mm>0&&Float.isFinite(mm))edit.putFloat("width."+face.id,mm);
+        else edit.remove("width."+face.id);
+        edit.apply();
+    }
     private static File file(Context ctx,String id){
         return new File(new File(ctx.getNoBackupFilesDir(),"faces"),id+".png");
     }
@@ -161,6 +171,7 @@ final class CardStore {
         write(ctx,faces);
         for(Face f:removed){
             new AtomicFile(file(ctx,f.id)).delete();
+            widthMm(ctx,f,0);
             WidgetState.remove(ctx,f.id);
             Projection.remove(ctx,f.id);
             ExtensionShelf.bind(ctx,f.id,null);

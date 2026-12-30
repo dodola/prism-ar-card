@@ -11,6 +11,7 @@ final class Stage extends View {
     // Skia's CPU canvas there. Android phone GPUs keep the direct draw path.
     private static final boolean VIRTUAL_DISPLAY="ranchu".equals(android.os.Build.HARDWARE)||
             "goldfish".equals(android.os.Build.HARDWARE);
+    final FrameMeter meter=new FrameMeter();
     final Hud hud;
     final WidgetState widgets;
     final FoilLayer foil;
@@ -75,7 +76,7 @@ final class Stage extends View {
         demo=d;frame=null;started=running=false;offset=0;comparing=false;invalidate();
     }
     void set(Engine.Frame f){
-        if((frame==null || frame.lock()==0 || frame.face()!=f.face()) && f.lock()==2)reveal=now();
+        if(demo && (frame==null || frame.lock()==0 || frame.face()!=f.face()) && f.lock()==2)reveal=now();
         frame=f;
         layout.accept(f);
         if(page==1 && !started && f.lock()==2){started=running=true;epoch=now();}
@@ -93,8 +94,8 @@ final class Stage extends View {
     }
     protected void onDraw(Canvas c){
         int w=getWidth(),h=getHeight();
-        c.drawColor(0xff0b1420);
         Engine.Frame f=frame;
+        if(f==null||demo||registering)c.drawColor(0xff0b1420);
         if(f!=null){
             int rot=sensorRotation();
             Bitmap b=f.image;
@@ -133,7 +134,12 @@ final class Stage extends View {
             layout.decorate(c,f,sensorToView);
         }
         if(controls && !comparing && shade!=null){
-            p.setShader(shade);c.drawRect(0,0,w,h,p);p.setShader(null);
+            p.setShader(shade);
+            c.drawRect(0,0,w,h*.23f,p);
+            c.drawRect(0,h*.78f,w,h,p);
+            p.setShader(null);
         }
+        if(!demo && !registering && !covered && !layout.adjusting && f!=null)
+            meter.draw(c,f,getResources().getDisplayMetrics().density,controls&&!comparing);
     }
 }

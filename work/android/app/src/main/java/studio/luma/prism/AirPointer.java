@@ -20,7 +20,7 @@ final class AirPointer {
     private final Rect sampleRect=new Rect();
     private volatile boolean stopped,ready;
     private boolean busy;
-    private long next,ptr;
+    private long next,ptr,lastImage;
     private Bitmap input;
     private Canvas sample;
     private static byte[] model(Context c,String name)throws Exception{
@@ -49,7 +49,8 @@ final class AirPointer {
     }
     void accept(Engine.Frame f,int rot,long serial){
         final long t=SystemClock.elapsedRealtime();
-        if(!ready||busy||stopped||t<next)return;
+        if(!ready||busy||stopped||t<next||lastImage==f.timeNs)return;
+        lastImage=f.timeNs;
         int w=f.image.getWidth(),h=f.image.getHeight();
         int sw=Math.min(w,640),sh=Math.max(1,Math.round(h*sw/(float)w));
         if(input==null||input.getWidth()!=sw||input.getHeight()!=sh){

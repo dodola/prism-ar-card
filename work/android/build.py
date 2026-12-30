@@ -1,4 +1,4 @@
-"""Build Prism 4.0 with the local Android SDK and the pinned OpenCV Android distribution.
+"""Build Prism with the local Android SDK and pinned OpenCV and ARCore distributions.
 Requires Python 3.10+, JDK 17/21, platform 35, build-tools 35.0.0, CMake 3.22.1 and NDK 27.2.
 Creates a local testing key in build/ unless PRISM_KEYSTORE is supplied.
 """
@@ -46,22 +46,44 @@ if '--no-native' not in sys.argv:
         strip=next((ndk/'toolchains/llvm/prebuilt').glob('*/bin/llvm-strip'+ext))
         run(strip,'--strip-unneeded',where/'libprism.so')
 if '--native-only' in sys.argv:sys.exit()
+# Google Maven. The AAR requires androidx.annotation and includes an installer UI.
+# Also update AndroidManifest.xml when changing the ARCore SDK version.
+google='https://dl.google.com/dl/android/maven2/'
+ar=bd/'arcore-1.58.0';ar.mkdir(exist_ok=True)
+core=ar/'core-1.58.0.aar'
+annotations=ar/'annotation-1.3.0.jar'
+fetch(google+'com/google/ar/core/1.58.0/'+core.name,core,
+      '250533f8e8a3190db715bdb704ae6c757d3fe9dac094690c35351d98ddc4a567')
+fetch(google+'androidx/annotation/annotation/1.3.0/'+annotations.name,annotations,
+      '97dc45afefe3a1e421da42b8b6e9f90491477c45fc6178203e3a5e8a05ee8553')
+with zipfile.ZipFile(core) as z:
+    for n in z.namelist():
+        if n=='classes.jar' or n.startswith(('res/','jni/')):z.extract(n,ar)
+dependencies=[ar/'classes.jar',annotations]
 aapt2=bt/('aapt2'+ext)
 gen=bd/'gen';gen.mkdir(exist_ok=True)
 cl=bd/'classes';cl.mkdir(exist_ok=True)
 for f in cl.rglob('*.class'):f.unlink()
 run(aapt2,'compile','--dir',st/'res','-o',bd/'res.zip')
-run(aapt2,'link','-I',android,'--manifest',st/'AndroidManifest.xml','--java',gen,'-A',st/'assets','-o',bd/'resources.apk',bd/'res.zip')
-run(java/'javac','--release','11','-encoding','UTF-8','-classpath',android,'-d',cl,*st.rglob('*.java'),*gen.rglob('*.java'))
+run(aapt2,'compile','--dir',ar/'res','-o',ar/'res.zip')
+run(aapt2,'link','-I',android,'--manifest',st/'AndroidManifest.xml','--java',gen,
+    '--extra-packages','com.google.ar.core','-A',st/'assets','-o',bd/'resources.apk',bd/'res.zip',ar/'res.zip')
+run(java/'javac','--release','11','-encoding','UTF-8','-classpath',os.pathsep.join(map(str,[android,*dependencies])),
+    '-d',cl,*st.rglob('*.java'),*gen.rglob('*.java'))
 run(java/'jar','--create','--file',bd/'code.jar','-C',cl,'.')
-run(java/'java','-cp',bt/'lib/d8.jar','com.android.tools.r8.D8','--release','--min-api','26','--lib',android,'--output',bd,bd/'code.jar')
-shutil.copyfile(bd/'resources.apk',bd/'app-unaligned.apk')
-with zipfile.ZipFile(bd/'app-unaligned.apk','a') as z:
+run(java/'java','-cp',bt/'lib/d8.jar','com.android.tools.r8.D8','--release','--min-api','26','--lib',android,
+    '--output',bd,bd/'code.jar',*dependencies)
+# On Windows aapt2 emits backslashes inside nested asset paths. Rewriting both
+# ZIP headers together keeps assets/packs/ paths consistent after normalization.
+with zipfile.ZipFile(bd/'resources.apk') as resources, zipfile.ZipFile(bd/'app-unaligned.apk','w') as z:
+    for entry in resources.infolist():
+        z.writestr(entry,resources.read(entry))
     z.write(bd/'classes.dex','classes.dex',compress_type=zipfile.ZIP_DEFLATED)
     for abi in abis:
-        for name in ('libprism.so','libopencv_java4.so','libc++_shared.so'):
-            lib=(bd/abi if name=='libprism.so' else cv/'jni'/abi)/name
-            z.write(lib,'lib/'+abi+'/'+name,compress_type=zipfile.ZIP_DEFLATED,compresslevel=2 if '--emulator' in sys.argv else 6)
+        libs=[bd/abi/'libprism.so',cv/'jni'/abi/'libopencv_java4.so',cv/'jni'/abi/'libc++_shared.so',
+              ar/'jni'/abi/'libarcore_sdk_c.so',ar/'jni'/abi/'libarcore_sdk_jni.so']
+        for lib in libs:
+            z.write(lib,'lib/'+abi+'/'+lib.name,compress_type=zipfile.ZIP_DEFLATED,compresslevel=2 if '--emulator' in sys.argv else 6)
 run(bt/('zipalign'+ext),'-P','16','-f','4',bd/'app-unaligned.apk',bd/'aligned.apk')
 key=Path(os.environ.get('PRISM_KEYSTORE',bd/'test-key.p12'))
 if 'PRISM_KEYSTORE' not in os.environ and not key.exists():

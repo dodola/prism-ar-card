@@ -339,6 +339,13 @@ final class CardLibrary {
         dropdown.setMinHeight(dp(39));pad(dropdown,6,0);
         dropdown.setOnClickListener(v->{if(!writing)choosePlugin(current,buttons,dropdown);});
         styleChoice(dropdown);
+        if(current!=null){
+            float mm=CardStore.widthMm(host,current);
+            String label=mm>0?formatWidth(mm)+" mm":"图宽 · 自动";
+            TextView width=add(header,button(label,mm>0?ACCENT:SOFT,()->measure(current)),WRAP,WRAP,0,7);
+            width.setContentDescription("设置图案实宽，"+(mm>0?formatWidth(mm)+" 毫米":"自动估算"));
+            width.setMinHeight(dp(39));pad(width,9,0);
+        }
         for(int j=0;j<2;j++){
             LinearLayout line=block(root,group(false),7);
             for(int k=0;k<3;k++){
@@ -377,6 +384,38 @@ final class CardLibrary {
         field.setHint("输入卡片名称");field.setHintTextColor(SOFT);
         field.setText(initial);field.setSelectAllOnFocus(true);field.setContentDescription("卡片名称");
         return field;
+    }
+    private String formatWidth(float mm){
+        return new java.math.BigDecimal(Float.toString(mm)).stripTrailingZeros().toPlainString();
+    }
+    private void measure(CardStore.Face f){
+        float mm=CardStore.widthMm(host,f);
+        EditText field=nameField(mm>0?formatWidth(mm):"");
+        field.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setHint("留空自动估算");field.setContentDescription("左右裁切边之间的实际宽度，毫米");
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(9)});
+        LinearLayout body=group(true);
+        body.setPadding(dp(20),dp(8),dp(20),dp(4));
+        block(body,text("量取录入图案从左到右的实际宽度。只录入了标志时，量标志本身即可。此值供 ARCore 定位使用。",13,SOFT,false),0);
+        block(body,field,10);
+        AlertDialog dialog=new AlertDialog.Builder(host).setTitle("图案实宽（毫米）")
+                .setView(body).setNegativeButton("取消",null)
+                .setNeutralButton("自动估算",(d,w)->saveWidth(f,0))
+                .setPositiveButton("保存",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=field.getText().toString().trim().replace(',','.');
+            float width=0;
+            if(!value.isEmpty()){
+                try{width=Float.parseFloat(value);}catch(NumberFormatException ignored){}
+                if(!(width>0&&Float.isFinite(width))){field.setError("请填写大于零的宽度，或留空");return;}
+            }
+            dialog.dismiss();saveWidth(f,width);
+        }));
+        dialog.show();
+    }
+    private void saveWidth(CardStore.Face f,float width){
+        CardStore.widthMm(host,f,width);
+        host.cardsChanged();gallery();
     }
     private void rename(CardStore.Face f){
         EditText field=nameField(f.name);
@@ -510,7 +549,10 @@ final class CardLibrary {
                     if(!active(rev))return;
                     original=bmp;
                     crop=new CropView(host,bmp,detected?quad:null);
-                    status=detected?"已找到边缘，拖动圆点微调":"拖动四个圆点，分别对齐卡角";
+                    if(uri!=null){
+                        crop.reset(true);
+                        status="默认使用整张图。照片含背景时，请对齐卡角。";
+                    }else status=detected?"已找到边缘，拖动圆点微调":"拖动四个圆点，分别对齐卡角";
                     nameDraft=parent==null?"我的卡片 "+nextIndex():parent.name;
                     assigned=parent==null?0:2;
                     pluginDraft=null;
@@ -542,11 +584,11 @@ final class CardLibrary {
         LinearLayout tools=scroll(row,narrow()?10:18,.36f);
         tools.setGravity(Gravity.CENTER_VERTICAL);pad(tools,3,5);
         block(tools,text(status,15,GOLD,true),0);
-        block(tools,text("框内只留卡面，图案正向朝上。避免把桌面、手指或反光一起录入。",12,SOFT,false),8);
+        block(tools,text("只框住同一平面上的固定图案，正向朝上。透明包装尽量只选印刷区，避开反光、盒盖和背景。",12,SOFT,false),8);
         LinearLayout buttons=block(tools,group(false),18);
         add(buttons,button("旋转 90°",FG,crop::rotate),0,WRAP,1,0);
         add(buttons,button("整张图",FG,()->crop.reset(true)),0,WRAP,1,7);
-        block(tools,button("重置四角",SOFT,()->crop.reset(false)),8);
+        block(tools,button(crop.hasProposal()?"使用检测到的边框":"向内缩一圈",SOFT,()->crop.reset(false)),8);
     }
     private void rectify(){
         Bitmap bitmap=original;
