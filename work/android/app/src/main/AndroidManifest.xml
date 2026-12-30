@@ -1,11 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="studio.luma.prism" android:versionCode="5" android:versionName="2.0">
+    package="studio.luma.prism" android:versionCode="7" android:versionName="4.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <application android:theme="@style/Theme" android:allowBackup="false" android:icon="@drawable/prism"
-        android:label="棱镜 AR" android:usesCleartextTraffic="false" android:extractNativeLibs="false">
+        android:label="棱镜 AR" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true">

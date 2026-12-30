@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "yuv_fast.h"
 #define JFUNC(name) JNIEXPORT JNICALL Java_studio_luma_prism_Engine_##name
 extern void *create_detector(void);
 extern void *create_track(void);
@@ -10,15 +11,75 @@ extern void free_detector(void *);
 extern void free_track(void *);
 extern int find_pair(void *,unsigned char *,int,int,int,float *);
 extern int track_pair(void *,const float *,int,int,int,double,double,float *);
-typedef struct {void *det,*tr;} State;
+extern void *art_create(void);
+extern void art_destroy(void*);
+extern int art_add(void*,const unsigned char*,int,int,int,int);
+extern int art_track(void*,const unsigned char*,int,int,int,double,double,float*);
+extern int art_card(void*,float*);
+extern int art_quality(const unsigned char*,int,int,int);
+extern int art_corners(const unsigned char*,int,int,int,float*);
+extern void *finger_create(const unsigned char*,int,const unsigned char*,int);
+extern void finger_destroy(void*);
+extern int finger_find(void*,const unsigned char*,int,int,int,int,float*);
+typedef struct {void *det,*tr,*art; int faceCount,tagHeld,turn;} State;
 jlong JFUNC(open)(JNIEnv *env,jclass c){
     State *s=calloc(1,sizeof(State));
-    s->det=create_detector();s->tr=create_track();return (jlong)(intptr_t)s;
+    if(!s)return 0;
+    s->det=create_detector();s->tr=create_track();s->art=art_create();
+    return (jlong)(intptr_t)s;
 }
 void JFUNC(close)(JNIEnv *env,jclass c,jlong p){
     State *s=(State*)(intptr_t)p;
     if(!s)return;
-    free_detector(s->det);free_track(s->tr);free(s);
+    free_detector(s->det);free_track(s->tr);art_destroy(s->art);free(s);
+}
+static int getImage(JNIEnv *e,jobject bmp,AndroidBitmapInfo *n,uint8_t **data){
+    return bmp && AndroidBitmap_getInfo(e,bmp,n)==0 && n->format==ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+           AndroidBitmap_lockPixels(e,bmp,(void**)data)==0;
+}
+jint JFUNC(add)(JNIEnv *e,jclass c,jlong p,jobject b,jint id){
+    State *s=(State*)(intptr_t)p;
+    AndroidBitmapInfo n; uint8_t *pixels;
+    if(!s||!s->art||id<1||!getImage(e,b,&n,&pixels))return 0;
+    int ok=art_add(s->art,pixels,n.width,n.height,n.stride,id);
+    AndroidBitmap_unlockPixels(e,b);
+    if(ok>0)s->faceCount++;
+    return ok;
+}
+jint JFUNC(quality)(JNIEnv *e,jclass c,jobject b){
+    AndroidBitmapInfo n; uint8_t *pixels;
+    if(!getImage(e,b,&n,&pixels))return 0;
+    int score=art_quality(pixels,n.width,n.height,n.stride);
+    AndroidBitmap_unlockPixels(e,b);
+    return score;
+}
+jboolean JFUNC(corners)(JNIEnv *e,jclass c,jobject b,jfloatArray a){
+    AndroidBitmapInfo n;uint8_t *pixels;float xy[8]={0};
+    if(!a||(*e)->GetArrayLength(e,a)<8||!getImage(e,b,&n,&pixels))return JNI_FALSE;
+    int ok=art_corners(pixels,n.width,n.height,n.stride,xy);
+    AndroidBitmap_unlockPixels(e,b);
+    if(ok)(*e)->SetFloatArrayRegion(e,a,0,8,xy);
+    return ok?JNI_TRUE:JNI_FALSE;
+}
+jlong JFUNC(openHand)(JNIEnv *e,jclass c,jbyteArray first,jbyteArray second){
+    if(!first||!second)return 0;
+    int p=(*e)->GetArrayLength(e,first),h=(*e)->GetArrayLength(e,second);
+    jbyte *a=(*e)->GetByteArrayElements(e,first,NULL);
+    if(!a)return 0;
+    jbyte *b=(*e)->GetByteArrayElements(e,second,NULL);
+    void *engine=b?finger_create((unsigned char*)a,p,(unsigned char*)b,h):NULL;
+    (*e)->ReleaseByteArrayElements(e,first,a,JNI_ABORT);
+    if(b)(*e)->ReleaseByteArrayElements(e,second,b,JNI_ABORT);
+    return (jlong)(intptr_t)engine;
+}
+void JFUNC(closeHand)(JNIEnv *e,jclass c,jlong p){if(p)finger_destroy((void*)(intptr_t)p);}
+jboolean JFUNC(point)(JNIEnv *e,jclass c,jlong p,jobject b,jint rotation,jfloatArray a){
+    AndroidBitmapInfo n;uint8_t *pixels;float xyz[3]={0};
+    if(!p||!a||(*e)->GetArrayLength(e,a)<3||!getImage(e,b,&n,&pixels))return JNI_FALSE;
+    int ok=finger_find((void*)(intptr_t)p,pixels,n.width,n.height,n.stride,rotation,xyz);
+    AndroidBitmap_unlockPixels(e,b);
+    if(ok)(*e)->SetFloatArrayRegion(e,a,0,3,xyz);
+    return ok?JNI_TRUE:JNI_FALSE;
 }
 static inline uint8_t sat(int x){return x<0?0:x>255?255:x;}
 static inline void pixel(uint8_t *dst,int l,int r,int g,int b){
@@ -27,9 +88,20 @@ static inline void pixel(uint8_t *dst,int l,int r,int g,int b){
 }
 static int analyze(JNIEnv *env,jlong p,uint8_t *y,int w,int h,int stride,jdouble f,jdouble t,jfloatArray arr){
     State *s=(State*)(intptr_t)p;
-    float a[16],b[9];
-    int mask=find_pair(s->det,y,w,h,stride,a);
+    float a[16]={0},b[9]={0};
+    if(s->faceCount>0 && !s->tagHeld){
+        int state=art_track(s->art,y,w,h,stride,f,t,b);
+        if(state>0){
+            (*env)->SetFloatArrayRegion(env,arr,0,9,b);
+            if(!art_card(s->art,a))memset(a,0,8*sizeof(float));
+            (*env)->SetFloatArrayRegion(env,arr,9,8,a);
+            return state;
+        }
+    }
+    int mask=0;
+    if(!s->faceCount || s->tagHeld || s->turn++%2==0)mask=find_pair(s->det,y,w,h,stride,a);
     int lock=track_pair(s->tr,a,mask,w,h,f,t,b);
+    s->tagHeld=lock>0;
     (*env)->SetFloatArrayRegion(env,arr,0,9,b);
     (*env)->SetFloatArrayRegion(env,arr,9,16,a);
     return 4*lock+mask;
@@ -37,7 +109,7 @@ static int analyze(JNIEnv *env,jlong p,uint8_t *y,int w,int h,int stride,jdouble
 jint JFUNC(frame)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jobject Y,jobject U,jobject V,
     jint sy,jint su,jint sv,jint pu,jint pv,jdouble f,jdouble t,jfloatArray arr){
     AndroidBitmapInfo info;
-    if(!p||AndroidBitmap_getInfo(e,bitmap,&info)!=0||info.format!=ANDROID_BITMAP_FORMAT_RGBA_8888)return -1;
+    if(AndroidBitmap_getInfo(e,bitmap,&info)!=0||info.format!=ANDROID_BITMAP_FORMAT_RGBA_8888)return -1;
     int w=info.width,h=info.height;
     uint8_t *y=(*e)->GetDirectBufferAddress(e,Y),*u=(*e)->GetDirectBufferAddress(e,U),*v=(*e)->GetDirectBufferAddress(e,V);
     if(!y||!u||!v||sy<w || (w&1)||(h&1)||
@@ -46,7 +118,7 @@ jint JFUNC(frame)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jobject Y,jobject U,
        (*e)->GetDirectBufferCapacity(e,V)<(h/2-1)*sv+(w/2-1)*pv+1)return -1;
     uint8_t *pix;
     if(AndroidBitmap_lockPixels(e,bitmap,(void**)&pix)!=0)return -1;
-    for(int j=0;j<h;j+=2){
+    if(!prism_fast_yuv(pix,info.stride,w,h,y,u,v,sy,su,sv,pu,pv))for(int j=0;j<h;j+=2){
         const uint8_t *l=y+j*sy,*a=u+(j>>1)*su,*b=v+(j>>1)*sv;
         uint8_t *dst=pix+j*info.stride;
         for(int i=0;i<w;i+=2){
@@ -58,6 +130,7 @@ jint JFUNC(frame)(JNIEnv *e,jclass c,jlong p,jobject bitmap,jobject Y,jobject U,
         }
     }
     AndroidBitmap_unlockPixels(e,bitmap);
+    if(!p)return 0;  // Registration only, without running either detector.
     return analyze(e,p,y,w,h,sy,f,t,arr);
 }
 // The in-app sample goes through exactly the same detector as the Y plane.

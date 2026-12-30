@@ -1,5 +1,4 @@
 package studio.luma.prism;
-
 import android.Manifest;
 import android.app.*;
 import android.os.*;
@@ -13,25 +12,43 @@ import android.net.Uri;
 import android.view.*;
 import android.widget.*;
 import android.util.Log;
-import java.io.InputStream;
+import java.util.concurrent.*;
 
-public final class MainActivity extends Activity implements CameraFeed.Listener {
-    private static final int WHITE=0xfff4faff, GOLD=0xffffca70, INK=0xff102130, GLASS=0xa50a1725;
+public final class MainActivity extends Activity implements CameraFeed.Listener, AirPointer.Listener {
+    private static final int WHITE=0xfff4faff,GOLD=0xffffca70,INK=0xff102130,GLASS=0xb00a1725;
     private static final int LEFT=Gravity.START, RIGHT=Gravity.END, CENTER=Gravity.CENTER_HORIZONTAL, TOP=Gravity.TOP, BOTTOM=Gravity.BOTTOM;
     private static final String CAMERA=Manifest.permission.CAMERA;
+    private final ExecutorService previewLoader=Executors.newSingleThreadExecutor();
+    private final Dwell dwell=new Dwell();
+    private static final int[] DELAYS={300,450,650,900};
+    private static final String[] SECONDS={"0.30","0.45","0.65","0.90"};
+    private int speed;
+    private final TextView[] tabs=new TextView[7];
+    private final View[] underlines=new View[7];
     private Stage stage;
     private FrameLayout toolbar;
-    private TextView mode,hint,swap,play,reset,compare;
-    private LinearLayout watch;
-    private final TextView[] tabs=new TextView[3];
-    private final View[] underlines=new View[3];
-    private boolean held;
-    private float x0,y0;
-    private final Runnable showSource=()->{held=true;stage.comparing=true;toolbar.setVisibility(View.INVISIBLE);stage.invalidate();};
+    private TextView mode,hint,swap,flip,air,shutter;
+    private View topTools,menu;
     private CameraFeed camera;
-    private Engine.Frame sample,scanSample;
-    private boolean live,resumed,denied;
-    private int current=-99;
+    private AirPointer pointer;
+    private CardLibrary library;
+    private CardStore.Face preview,activeFace;
+    private DisplayEditor display;
+    private ExtensionShelf shelf;
+    private boolean browsing;
+    private String activeId="pair",pluginId,bindingBefore,carryId;
+    private int previewEpoch,current=-1,downButton=-1;
+    private long serial,lastSeen;
+    private String lockedId="";
+    private boolean resumed,live,capturing,managing,denied,held,airEnabled,captureRequest,changed;
+    private float x0,y0;
+    private final Runnable showSource=()->{
+        held=true;stage.comparing=true;resetAir();
+        toolbar.setVisibility(View.INVISIBLE);stage.invalidate();
+    };
+    private final Runnable stalePointer=()->{
+        if(stage.widgets.pointing){stage.widgets.pointing=false;stage.invalidate();}
+    };
     private int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     private GradientDrawable bg(int fill,int stroke,float radius){
         GradientDrawable g=new GradientDrawable();g.setColor(fill);g.setCornerRadius(dp(radius));
@@ -45,23 +62,24 @@ public final class MainActivity extends Activity implements CameraFeed.Listener 
         return b;
     }
     private void icon(TextView b,String k,int col,int size){
-        b.setCompoundDrawables(new Symbol(k,col,dp(size)),null,null,null);b.setCompoundDrawablePadding(dp(7));
+        b.setCompoundDrawables(new Symbol(k,col,dp(size)),null,null,null);
+        b.setCompoundDrawablePadding(dp(b.getText().length()>0?6:0));
+    }
+    private void style(TextView b,boolean hot){
+        b.setTextColor(hot?INK:WHITE);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55ffffff),bg(hot?GOLD:GLASS,hot?0:0x44d9ecff,11),null));
     }
     private TextView button(String text,String sym,boolean hot,View.OnClickListener action){
-        int col=hot?INK:WHITE;
-        TextView b=label(text,13,col);
-        int pad=dp(text.isEmpty()?11:13);
-        b.setPadding(pad,0,pad,0);
+        TextView b=label(text,13,hot?INK:WHITE);
+        int pad=dp(text.isEmpty()?10:12);b.setPadding(pad,0,pad,0);
         if(hot)b.setTypeface(Typeface.DEFAULT_BOLD);
-        icon(b,sym,col,19);
-        if(text.isEmpty())b.setCompoundDrawablePadding(0);
-        b.setMinHeight(dp(42));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55ffffff),bg(hot?GOLD:GLASS,hot?0:0x44d9ecff,11),null));
+        icon(b,sym,hot?INK:WHITE,19);
+        b.setMinHeight(dp(42));b.setMinWidth(dp(42));style(b,hot);
         b.setOnClickListener(action);b.setFocusable(true);return b;
     }
     private void place(View v,int gravity,int dx,int dy){
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(-2,-2,gravity);
-        if((gravity & Gravity.HORIZONTAL_GRAVITY_MASK)==Gravity.LEFT)p.setMarginStart(dp(dx));
+        if((gravity&Gravity.HORIZONTAL_GRAVITY_MASK)==Gravity.LEFT)p.setMarginStart(dp(dx));
         else if((gravity&Gravity.HORIZONTAL_GRAVITY_MASK)==Gravity.RIGHT)p.setMarginEnd(dp(dx));
         if((gravity&Gravity.VERTICAL_GRAVITY_MASK)==Gravity.TOP)p.topMargin=dp(dy);else p.bottomMargin=dp(dy);
         toolbar.addView(v,p);
@@ -71,7 +89,7 @@ public final class MainActivity extends Activity implements CameraFeed.Listener 
         for(int i=0;i<list.length;i++){
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
             if(!(list[i] instanceof TextView)){lp.width=Math.max(1,dp(.65f));lp.height=dp(15);}
-            if(i>0)lp.setMarginStart(dp(9));group.addView(list[i],lp);
+            if(i>0)lp.setMarginStart(dp(8));group.addView(list[i],lp);
         }
         return group;
     }
@@ -85,155 +103,309 @@ public final class MainActivity extends Activity implements CameraFeed.Listener 
         FrameLayout root=new FrameLayout(this);setContentView(root);
         stage=new Stage(this);root.addView(stage,new FrameLayout.LayoutParams(-1,-1));
         toolbar=new FrameLayout(this);root.addView(toolbar,new FrameLayout.LayoutParams(-1,-1));
+        speed=Math.min(3,Math.max(0,getPreferences(MODE_PRIVATE).getInt("air.speed",1)));
+        dwell.duration(DELAYS[speed]);
+        installExamples();
+        library=new CardLibrary(this);
+        shelf=new ExtensionShelf(this);
+        display=new DisplayEditor(this,stage);root.addView(display,new FrameLayout.LayoutParams(-1,-1));
         if(Build.VERSION.SDK_INT>=28)root.setOnApplyWindowInsetsListener((v,insets)->{
             DisplayCutout d=insets.getDisplayCutout();
             toolbar.setPadding(d==null?0:d.getSafeInsetLeft(),d==null?0:d.getSafeInsetTop(),d==null?0:d.getSafeInsetRight(),d==null?0:d.getSafeInsetBottom());
-            return insets;
+            fit(v.getWidth());return insets;
         });
-        TextView brand=label("PRISM",16,WHITE);brand.setTypeface(Typeface.createFromAsset(getAssets(),"Rajdhani-Bold.ttf"));brand.setLetterSpacing(.14f);brand.setTextSize(19);
+        TextView brand=label("PRISM",19,WHITE);brand.setTypeface(Typeface.createFromAsset(getAssets(),"Rajdhani-Bold.ttf"));brand.setLetterSpacing(.14f);
         icon(brand,"prism",WHITE,26);brand.setMinHeight(dp(44));
         mode=label("卡片预览",12,WHITE);mode.setShadowLayer(4,0,1,0xaa07121e);
-        View line=new View(this);line.setBackgroundColor(0x77fffefe);line.setMinimumWidth(Math.max(1,dp(.65f)));line.setMinimumHeight(dp(15));
-        place(row(brand,line,mode),TOP|LEFT,22,10);
+        mode.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        View line=new View(this);line.setBackgroundColor(0x77fffefe);
+        place(row(brand,line,mode),TOP|LEFT,18,9);
         TextView info=button("","info",false,v->guide());info.setContentDescription("使用说明");
         TextView hide=button("","hide",false,v->toggleBars());hide.setContentDescription("隐藏控件，轻触画面恢复");
-        place(row(hide,info),TOP|RIGHT,20,10);
-        compare=button("按住对比","eye",false,v->{});
-        compare.setOnTouchListener((v,e)->{
-            int k=e.getActionMasked();
-            if(k==MotionEvent.ACTION_DOWN){stage.comparing=true;stage.invalidate();v.setPressed(true);}
-            if(k==MotionEvent.ACTION_UP||k==MotionEvent.ACTION_CANCEL){stage.comparing=false;stage.invalidate();v.setPressed(false);if(k==MotionEvent.ACTION_UP)v.performClick();}
-            return true;
+        TextView cards=button("卡片库","cards",false,v->openLibrary());
+        air=button("隔空","point",false,v->toggleAir());air.setContentDescription("隔空点击");
+        air.setOnLongClickListener(v->{chooseSpeed();return true;});
+        TextView tune=button("调节","tune",false,v->openEditor());tune.setContentDescription("调节尺寸、材质与闪卡");
+        topTools=row(cards,tune,air,hide,info);place(topTools,TOP|RIGHT,16,10);
+        flip=button("翻面","flip",false,v->{if(live){return;}CardStore.Face face=opposite();if(face!=null)previewFace(face);});
+        place(flip,BOTTOM|LEFT,16,13);
+        swap=button("开启相机","camera",true,v->{
+            if(capturing)endCapture(null);
+            else if(live)previewFace(preview);else requestCamera(false);
         });
-        place(compare,BOTTOM|LEFT,20,14);
-        swap=button("开启相机","camera",true,v->{if(live)demo();else requestCamera();});
-        place(swap,BOTTOM|RIGHT,20,14);
-        play=button("暂停","pause",false,v->{stage.toggle();refreshButtons();});
-        reset=button("归零","clear",false,v->stage.zero());
-        if(getResources().getConfiguration().screenWidthDp<590){
-            reset.setText("");reset.setCompoundDrawablePadding(0);reset.setContentDescription("归零");
-        }
-        watch=row(play,reset);
-        place(watch,BOTTOM|LEFT,20,14);
-        LinearLayout menu=new LinearLayout(this);menu.setGravity(Gravity.CENTER_VERTICAL);
-        menu.setBackground(bg(0xc4091624,0x59e1f3ff,12));
-        String[] names={"时钟","秒表","扫描"};
+        place(swap,BOTTOM|RIGHT,16,13);
+        LinearLayout group=new LinearLayout(this);group.setGravity(Gravity.CENTER_VERTICAL);
+        group.setBackground(bg(0xcd091624,0x59e1f3ff,12));
+        String[] names={"时钟","秒表","扫描","倒计时","计数","便签","插件"};
         for(int i=0;i<names.length;i++){
             final int at=i;
             FrameLayout cell=new FrameLayout(this);
             TextView txt=label(names[i],13,WHITE);tabs[i]=txt;
             txt.setBackground(new RippleDrawable(ColorStateList.valueOf(0x36ffffff),bg(0x00000000,0,12),null));
-            txt.setOnClickListener(v->select(at));txt.setFocusable(true);
+            txt.setOnClickListener(v->{if(at==6)openShelf();else select(at);});txt.setFocusable(true);
             cell.addView(txt,new FrameLayout.LayoutParams(-1,-1));
             View dash=new View(this);dash.setBackground(bg(GOLD,0,1));underlines[i]=dash;
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(18),dp(2),BOTTOM|CENTER);
             lp.bottomMargin=dp(3);cell.addView(dash,lp);
-            menu.addView(cell,new LinearLayout.LayoutParams(dp(getResources().getConfiguration().screenWidthDp<630?49:64),dp(42)));
+            group.addView(cell,new LinearLayout.LayoutParams(dp(54),dp(42)));
         }
-        place(menu,BOTTOM|CENTER,0,14);
-        hint=label("",14,WHITE);hint.setBackground(bg(0xca0a1725,0x55aadfff,11));
-        hint.setPadding(dp(19),dp(10),dp(19),dp(10));hint.setVisibility(View.GONE);
-        place(hint,Gravity.CENTER,0,0);
+        menu=group;place(menu,BOTTOM|CENTER,0,13);
+        shutter=button("拍摄卡片","camera",true,v->{Bitmap pic=stage.still();if(pic!=null)endCapture(pic);});
+        shutter.setVisibility(View.GONE);place(shutter,BOTTOM|CENTER,0,13);
+        hint=label("",13,WHITE);hint.setBackground(bg(0xc00a1725,0x55aadfff,11));hint.setPadding(dp(15),dp(8),dp(15),dp(8));
+        hint.setVisibility(View.GONE);place(hint,TOP|CENTER,0,64);
+        toolbar.addOnLayoutChangeListener((v,l,t,r,bm,ol,ot,or,ob)->fit(r-l));
         stage.setOnClickListener(v->toggleBars());
-        stage.setContentDescription("轻触隐藏或恢复控件，滑动切换模式，长按对比原图");
-        stage.setOnTouchListener((v,e)->{
-            int a=e.getActionMasked();
-            float dx=e.getX()-x0,dy=e.getY()-y0;
-            if(a==MotionEvent.ACTION_DOWN){
-                x0=e.getX();y0=e.getY();held=false;
-                v.postDelayed(showSource,320);
-            }else if(a==MotionEvent.ACTION_MOVE){
-                if(Math.abs(dx)>dp(12)||Math.abs(dy)>dp(12))v.removeCallbacks(showSource);
-            }else if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){
-                v.removeCallbacks(showSource);
+        stage.setContentDescription("点按投影内的按钮，左右滑动切换功能，长按查看原图");
+        stage.setOnTouchListener((v,e)->gesture(e));
+        CardStore.Face first=null;
+        for(CardStore.Face f:CardStore.list(this)){if(f.builtIn&&!f.back){first=f;break;}}
+        previewFace(first);
+    }
+    private void fit(int width){
+        if(width<=0||menu==null)return;
+        int inner=width-toolbar.getPaddingLeft()-toolbar.getPaddingRight();
+        int inset=Math.max(dp(104),Math.max(swap.getMeasuredWidth(),flip.getMeasuredWidth()))+dp(24);
+        int per=Math.min(dp(60),Math.max(dp(34),(inner-2*inset)/tabs.length));
+        for(TextView tab:tabs){
+            View cell=(View)tab.getParent();
+            if(cell.getLayoutParams().width!=per){
+                cell.getLayoutParams().width=per;cell.requestLayout();tab.setTextSize(per<dp(43)?10:13);
+            }
+        }
+        int max=Math.min(dp(196),Math.max(dp(40),inner-topTools.getMeasuredWidth()-dp(165)));
+        if(mode.getMaxWidth()!=max)mode.setMaxWidth(max);
+    }
+    private boolean gesture(MotionEvent e){
+        if(stage.layout.adjusting)return display.touch(e);
+        if(capturing||managing||browsing)return true;
+        float x=e.getX(),y=e.getY(),dx=x-x0,dy=y-y0;
+        switch(e.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:
+                x0=x;y0=y;held=false;downButton=stage.buttonAt(x,y);
+                if(downButton<0)stage.postDelayed(showSource,360);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if(Math.abs(dx)>dp(12)||Math.abs(dy)>dp(12))stage.removeCallbacks(showSource);break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_UP:
+                stage.removeCallbacks(showSource);
                 if(held){
                     held=false;stage.comparing=false;
                     toolbar.setVisibility(stage.controls?View.VISIBLE:View.INVISIBLE);
                     stage.invalidate();
-                }else if(a==MotionEvent.ACTION_UP){
-                    if(Math.abs(dx)>dp(44)&&Math.abs(dx)>Math.abs(dy)) select((stage.page+(dx<0?1:2))%3);
-                    else if(Math.abs(dx)<dp(16)&&Math.abs(dy)<dp(16))v.performClick();
+                }else if(e.getActionMasked()==MotionEvent.ACTION_UP){
+                    if(Math.abs(dx)>dp(44)&&Math.abs(dx)>Math.abs(dy))select(stage.page==6?(dx<0?0:5):(stage.page+(dx<0?1:5))%6);
+                    else if(Math.abs(dx)<dp(16)&&Math.abs(dy)<dp(16)){
+                        if(downButton>=0 && stage.buttonAt(x,y)==downButton)activate(downButton,false);
+                        else if(downButton<0)stage.performClick();
+                    }
                 }
-            }
-            return true;
-        });
-        select(0);
-        demo();
-        new Thread(()->{
-            long p=0;
-            try(InputStream s=getAssets().open("studio.png")){
-                BitmapFactory.Options op=new BitmapFactory.Options();
-                op.inPreferredConfig=Bitmap.Config.ARGB_8888;op.inMutable=true;
-                Engine.Frame f=new Engine.Frame(BitmapFactory.decodeStream(s,null,op));
-                p=Engine.open();
-                f.state=Engine.sample(p,f.image,26.25/36*f.image.getWidth(),f.v);
-                Log.i("Prism","Sample state="+f.state);
-                if(f.state!=11)throw new Exception("Sample lock "+f.state);
-                runOnUiThread(()->{sample=f;if(!live){stage.set(f);refreshButtons();}});
-            }catch(Exception e){
-                Log.e("Prism","Sample",e);
-                runOnUiThread(()->{if(!live){mode.setText("预览加载失败");}});
-            }finally{if(p!=0)Engine.close(p);}
-            p=0;
-            try(InputStream s=getAssets().open("bench.jpg")){
-                BitmapFactory.Options op=new BitmapFactory.Options();
-                op.inPreferredConfig=Bitmap.Config.ARGB_8888;op.inMutable=true;
-                Engine.Frame f=new Engine.Frame(BitmapFactory.decodeStream(s,null,op));
-                p=Engine.open();
-                f.state=Engine.sample(p,f.image,26.25/36*f.image.getWidth(),f.v);
-                Log.i("Prism","Bench state="+f.state);
-                if(f.state==11)runOnUiThread(()->{
-                    scanSample=f;
-                    if(!live&&stage.page==2){stage.set(f);refreshButtons();}
-                });
-            }catch(Exception e){Log.e("Prism","Bench sample",e);}
-            finally{if(p!=0)Engine.close(p);}
-        },"prism.sample").start();
+                break;
+        }
+        return true;
     }
     private void toggleBars(){
         stage.controls=!stage.controls;stage.comparing=false;
-        toolbar.setVisibility(stage.controls?View.VISIBLE:View.INVISIBLE);stage.invalidate();
-        immersive();
+        toolbar.setVisibility(stage.controls?View.VISIBLE:View.INVISIBLE);stage.invalidate();immersive();
     }
     private void select(int page){
-        if(stage.page!=page)stage.change(page);
-        if(!live && sample!=null)stage.set(page==2 && scanSample!=null?scanSample:sample);
-        for(int i=0;i<3;i++){
+        if(stage.page!=page){resetAir();stage.change(page);}
+        for(int i=0;i<tabs.length;i++){
             tabs[i].setTextColor(i==page?GOLD:0xffe1edf6);
             tabs[i].setTypeface(i==page?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
             tabs[i].setSelected(i==page);
-            underlines[i].setVisibility(page==i?View.VISIBLE:View.INVISIBLE);
+            underlines[i].setVisibility(i==page?View.VISIBLE:View.INVISIBLE);
         }
-        refreshButtons();
+        if(!live && preview==null && stage.frame!=null && (page==2)!=gearShown)loadSample();
     }
+    private void activate(int key,boolean airborne){
+        if(!stage.interactive())return;
+        if(!airborne)resetAir();
+        if(stage.page==6)stage.plugin.activate(key);else stage.widgets.activate(stage,key);
+        stage.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        stage.invalidate();
+    }
+
     private void guide(){
-        String note="80 毫米卡片 · 一张 40 × 30 毫米标签纸印两码。沿虚线裁成约 17.4 毫米见方，保留白边。卡片箭头朝上，02 贴右上，03 贴右下，不旋转。也兼容原 138 毫米版。\n\n横握手机，先从约 25 厘米处对准双码。把卡片放在画面左边，右边留出空间。移动时保持两个码完整可见。\n\n左右滑动切换时钟、秒表和扫描。秒表在首次进入且锁定后开始，切换页面会继续计时。先暂停再归零可停在零点。扫描根据画面明暗绘制轮廓和点阵。\n\n轻触画面隐藏或恢复按钮，长按查看原图。所有取景只在本机处理。";
-        new AlertDialog.Builder(this).setTitle("棱镜 AR   /   使用说明").setMessage(note)
-            .setPositiveButton("知道了",null).show();
+        String note="横握手机，把竖直卡片放在镜头偏左的位置。内置 M5Stack 蓝色正面打开时钟，白色背面打开扫描。白色背面建议至少占画面高度的三分之一，尽量别遮住上下文字。也支持原版 02、03 双码。\n\n在「卡片库」中拍摄或导入清晰的卡面。拖动四角贴合图案外边缘，校正朝向，给每一面选择打开时的功能。同一张卡可另录背面。图片和便签只存在这部手机上。\n\n「调节」可以拖动显示区域、拉动四角或双指缩放。材质和闪卡强度按卡面分别保存。实时取景会在调节时定格。\n\n「插件」可以导入本机 JSON 文件。选择插件后点「启用」临时体验，点「设为此面默认」让它随卡面打开。同一插件导入更高版本即可更新。\n\n左右滑动切换功能。轻点投影中的按钮操作，轻点别处隐藏或恢复控件，长按查看原图。\n\n开启「隔空」后，让整只手入镜，只伸食指，其余手指收起。对准按钮停留 "+SECONDS[speed]+" 秒，圆环填满就触发。移开手指再继续。长按「隔空」可以调整停留时长。请保持卡面清晰，避免手掌盖住卡片。输入文字和设置时长仍用手机触控。";
+        new AlertDialog.Builder(this).setTitle("棱镜 AR   /   使用说明").setMessage(note).setPositiveButton("知道了",null).show();
     }
-    private void refreshButtons(){
-        boolean timing=stage.page==1&&stage.started;
-        watch.setVisibility(timing?View.VISIBLE:View.GONE);
-        compare.setVisibility(timing?View.GONE:View.VISIBLE);
-        play.setText(stage.running?"暂停":stage.offset>0?"继续":"开始");icon(play,stage.running?"pause":"play",WHITE,18);
-        play.setVisibility(stage.started?View.VISIBLE:View.GONE);
-        reset.setVisibility(stage.started?View.VISIBLE:View.GONE);
+    private CardStore.Face opposite(){
+        if(preview==null)return null;
+        for(CardStore.Face f:CardStore.list(this))if(f.group.equals(preview.group)&&f.back!=preview.back)return f;
+        return null;
     }
-    private void demo(){
-        stopFeed();live=false;stage.clear(true);current=-99;
-        if(sample!=null)stage.set(stage.page==2 && scanSample!=null?scanSample:sample);
+    private static String faceName(CardStore.Face f){
+        return f==null?"经典双码":f.name+(f.back?" · 背面":" · 正面");
+    }
+    private void message(String msg){
+        hint.setText(msg);hint.setVisibility(msg.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void restyle(){
+        topTools.setVisibility(capturing?View.GONE:View.VISIBLE);
+        menu.setVisibility(capturing?View.GONE:View.VISIBLE);
+        shutter.setVisibility(capturing?View.VISIBLE:View.GONE);
+        flip.setVisibility(!live&&!capturing&&opposite()!=null?View.VISIBLE:View.GONE);
+        swap.setText(capturing?"取消":live?"返回预览":"开启相机");
+        style(swap,!capturing);icon(swap,capturing||live?"back":"camera",capturing?WHITE:INK,19);
+        style(air,airEnabled);icon(air,"point",airEnabled?INK:WHITE,19);
+        air.setContentDescription(airEnabled?"关闭隔空点击":"开启隔空点击");
+        if(capturing)mode.setText("拍照录入");
         if(!stage.controls)toggleBars();
-        swap.setText("开启相机");icon(swap,"camera",INK,19);
-        hint.setVisibility(View.GONE);mode.setText("卡片预览");mode.setTextColor(WHITE);
-        refreshButtons();
     }
-    private void requestCamera(){
-        if(checkSelfPermission(CAMERA)==PackageManager.PERMISSION_GRANTED){
-            live=true;stage.clear(false);refreshButtons();
-            swap.setText("返回预览");icon(swap,"back",INK,19);
+    private boolean gearShown;
+    void previewFace(CardStore.Face f){
+        stopFeed();managing=false;capturing=false;airEnabled=false;live=false;changed=false;preview=f;
+        stage.covered=false;stage.registering=false;stage.clear(true);lockedId="";
+        carryId=null;bindFace(f);restyle();loadSample();
+    }
+    private void loadSample(){
+        int gen=++previewEpoch;
+        CardStore.Face face=preview;
+        final boolean gear=gearShown=stage.page==2;
+        mode.setText(faceName(face));mode.setTextColor(WHITE);
+        message("正在准备卡片预览");
+        previewLoader.execute(()->{
+            try{
+                Engine.Frame f=CardPreview.load(getApplicationContext(),face,gear);
+                runOnUiThread(()->{
+                    if(live||capturing||isDestroyed()||gen!=previewEpoch)return;
+                    stage.set(f);
+                    message(f.lock()==2?"":"预览未锁定，建议使用更清晰的卡面");
+                });
+            }catch(Exception|OutOfMemoryError ex){
+                Log.w("Prism","Preview not available",ex);
+                runOnUiThread(()->{
+                    if(gen!=previewEpoch||isDestroyed()||live||capturing)return;
+                    if(face!=null&&face.builtIn){previewFace(null);return;}
+                    message("无法载入预览，请在卡片库中重新录入");
+                });
+            }
+        });
+    }
+    private void installExamples(){
+        SharedPreferences flags=getSharedPreferences("prism.examples",MODE_PRIVATE);
+        for(String[] entry:new String[][]{{"game.score","game-score"},{"daily.choice","choice"}}){
+            if(flags.getBoolean(entry[0],false))continue;
+            try(java.io.InputStream input=getAssets().open("packs/"+entry[1]+".json")){
+                if(PluginStore.get(this,entry[0])==null)PluginStore.importPack(this,input);
+                flags.edit().putBoolean(entry[0],true).apply();
+            }catch(java.io.IOException ex){Log.w("Prism","Cannot install bundled example",ex);}
+        }
+    }
+    private void bindFace(CardStore.Face f){
+        activeFace=f;activeId=f==null?"pair":f.id;
+        stage.bind(activeId);
+        choosePlugin(ExtensionShelf.binding(this,activeId));
+    }
+    private void choosePlugin(String id){
+        resetAir();
+        pluginId=id!=null&&PluginStore.get(this,id)!=null?id:null;
+        stage.plugin.bind(pluginId,activeId);
+        select(pluginId!=null?6:activeFace==null?0:activeFace.page);
+        stage.invalidate();
+    }
+    private void freeze(){
+        stage.removeCallbacks(showSource);
+        if(camera!=null){camera.stop();camera=null;}
+        closePointer();
+    }
+    private void unfreeze(){
+        if(isDestroyed()||isFinishing())return;
+        if(live){
+            carryId=activeId;stage.frame=null;
             if(resumed)startFeed();
+        }
+        stage.covered=false;stage.invalidate();immersive();
+    }
+    private boolean ready(){
+        if(capturing||managing||browsing||stage.layout.adjusting)return false;
+        if(stage.frame==null||stage.frame.lock()!=2){
+            toast(live?"请先对准卡面，或返回预览进行设置":"请稍等，正在载入卡面");return false;
+        }
+        return true;
+    }
+    private void openEditor(){
+        if(!ready())return;
+        freeze();stage.controls=false;toolbar.setVisibility(View.INVISIBLE);
+        display.open(toolbar.getPaddingLeft(),toolbar.getPaddingTop(),toolbar.getPaddingRight(),toolbar.getPaddingBottom());
+    }
+    void displayClosed(){
+        stage.controls=true;toolbar.setVisibility(View.VISIBLE);unfreeze();
+    }
+    private void openShelf(){
+        if(!ready())return;
+        browsing=true;stage.covered=true;freeze();
+        bindingBefore=ExtensionShelf.binding(this,activeId);
+        shelf.show(activeId,faceName(activeFace));
+    }
+    void pickPluginFile(){
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),42);
+    }
+    void usePlugin(String id){
+        browsing=false;choosePlugin(id);unfreeze();
+    }
+    void shelfClosed(){
+        browsing=false;
+        String next=ExtensionShelf.binding(this,activeId);
+        if(!java.util.Objects.equals(bindingBefore,next)||(stage.page==6&&PluginStore.get(this,pluginId)==null))choosePlugin(next);
+        else if(stage.page==6)stage.plugin.bind(pluginId,activeId);
+        unfreeze();
+    }
+    private void openLibrary(){
+        managing=true;changed=false;
+        stopFeed();stage.covered=true;library.show();
+    }
+    void cardsChanged(){changed=true;}
+    void libraryClosed(){
+        if(isDestroyed())return;
+        managing=false;capturing=false;stage.registering=false;stage.covered=false;stage.invalidate();
+        if(preview!=null){
+            CardStore.Face original=preview;preview=null;
+            for(CardStore.Face f:CardStore.list(this))if(f.id.equals(original.id)){preview=f;break;}
+            if(preview==null)preview=CardStore.list(this).get(0);
+        }
+        if(live){carryId=null;restyle();if(resumed)startFeed();}
+        else if(changed||stage.frame==null)previewFace(preview);
+        else restyle();
+    }
+    void takeCardPhoto(){requestCamera(true);}
+    void pickCardPhoto(){
+        try{
+            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent,41);
+        }catch(ActivityNotFoundException e){
+            toast("没有可用的相册，请选择拍照录入");library.cancelInput();
+        }
+    }
+    @Override protected void onActivityResult(int code,int result,Intent data){
+        super.onActivityResult(code,result,data);
+        if(code==42&&browsing)shelf.onPicked(result==RESULT_OK&&data!=null?data.getData():null);
+        if(code==41){
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)library.onPicked(data.getData());
+            else library.cancelInput();
+        }
+    }
+    private void endCapture(Bitmap pic){
+        stopFeed();capturing=false;stage.registering=false;managing=true;stage.covered=true;
+        stage.clear(!live);message("");restyle();
+        if(pic==null)library.cancelInput();else library.onCaptured(pic);
+    }
+    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    private void requestCamera(boolean capture){
+        captureRequest=capture;
+        if(checkSelfPermission(CAMERA)==PackageManager.PERMISSION_GRANTED){
+            stopFeed();previewEpoch++;capturing=capture;
+            stage.covered=false;
+            if(!capture){live=true;managing=false;carryId=stage.page==6?activeId:null;}
+            stage.clear(false);stage.registering=capturing;
+            restyle();if(resumed)startFeed();
         }else if(denied && !shouldShowRequestPermissionRationale(CAMERA)){
-            new AlertDialog.Builder(this).setMessage("在系统设置中允许相机权限后，再点「开启相机」。")
+            if(capture)library.cancelInput();
+            else {airEnabled=false;restyle();}
+            new AlertDialog.Builder(this).setMessage("请在系统设置中允许相机权限，然后重新开启相机。")
                 .setPositiveButton("应用设置",(d,i)->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))))
                 .setNegativeButton("取消",null).show();
         }else requestPermissions(new String[]{CAMERA},40);
@@ -241,46 +413,136 @@ public final class MainActivity extends Activity implements CameraFeed.Listener 
     public void onRequestPermissionsResult(int request,String[] perm,int[] result){
         super.onRequestPermissionsResult(request,perm,result);
         if(request!=40)return;
-        if(result.length>0 && result[0]==PackageManager.PERMISSION_GRANTED)requestCamera();
-        else{denied=true;Toast.makeText(this,"已保留卡片预览。实时取景需要相机权限。",Toast.LENGTH_LONG).show();}
+        if(result.length>0 && result[0]==PackageManager.PERMISSION_GRANTED)requestCamera(captureRequest);
+        else{
+            denied=true;toast("实时取景需要相机权限，仍可使用相册录入");
+            if(captureRequest)library.cancelInput();else{airEnabled=false;restyle();}
+        }
     }
     private void startFeed(){
-        if(camera!=null)return;
-        if(checkSelfPermission(CAMERA)!=PackageManager.PERMISSION_GRANTED){demo();return;}
-        current=-1;mode.setText("开启中");mode.setTextColor(WHITE);
-        hint.setText("正在开启后置相机");hint.setVisibility(View.VISIBLE);
-        camera=new CameraFeed(this,this);
+        if(camera!=null||!resumed||browsing||stage.layout.adjusting||(!capturing&&managing))return;
+        if(checkSelfPermission(CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            if(capturing)endCapture(null);else previewFace(preview);return;
+        }
+        current=-1;lockedId="";lastSeen=0;
+        mode.setText(capturing?"拍照录入":"开启中");mode.setTextColor(WHITE);
+        shutter.setEnabled(false);message("正在开启后置相机");
+        camera=new CameraFeed(this,this,capturing);
+        if(airEnabled&&!capturing)openPointer();
     }
     private void stopFeed(){
-        if(camera!=null){camera.stop();camera=null;}
-        stage.frame=null;stage.invalidate();
+        if(camera!=null){camera.stop();camera=null;stage.frame=null;stage.invalidate();}
+        closePointer();
     }
-    @Override protected void onResume(){super.onResume();resumed=true;if(live)startFeed();}
-    @Override protected void onPause(){resumed=false;if(live)stopFeed();super.onPause();}
+    @Override protected void onResume(){
+        super.onResume();resumed=true;stage.sleeping=false;stage.invalidate();
+        if(capturing||(live&&!managing))startFeed();
+    }
+    @Override protected void onPause(){
+        resumed=false;stage.sleeping=true;stopFeed();stage.removeCallbacks(showSource);
+        if(held){
+            held=false;stage.comparing=false;
+            toolbar.setVisibility(stage.controls?View.VISIBLE:View.INVISIBLE);
+        }
+        super.onPause();
+    }
+    @Override protected void onDestroy(){
+        previewEpoch++;previewLoader.shutdownNow();library.dismiss();shelf.dismiss();stage.widgets.cancel();
+        stopFeed();super.onDestroy();
+    }
     @Override public void onBackPressed(){
+        if(capturing){endCapture(null);return;}
+        if(shelf.back())return;
+        if(stage.layout.adjusting){display.finish(false);return;}
+        if(library.back())return;
         if(!stage.controls)toggleBars();
-        else if(live)demo();
-        else super.onBackPressed();
+        else if(live)previewFace(preview);else super.onBackPressed();
     }
     @Override public void error(CameraFeed src,String message){
         if(camera!=src)return;
-        demo();Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+        if(capturing)endCapture(null);else previewFace(preview);toast(message);
     }
     @Override public void show(CameraFeed src,Engine.Frame f){
         if(src!=camera)return;
         Engine.Frame previous=stage.frame;
+        long now=Stage.now();
+        CardStore.Face face=f.face()>0&&f.face()<=src.faces.size()?src.faces.get(f.face()-1):null;
+        if(!capturing && f.lock()==2){
+            String id=face==null?"pair":face.id;
+            if(!lockedId.equals(id)||now-lastSeen>1600){
+                resetAir();lockedId=id;
+                if(id.equals(carryId)&&id.equals(activeId))activeFace=face;
+                else bindFace(face);
+                carryId=null;stage.reveal=now;
+            }
+            lastSeen=now;
+        }
         stage.set(f);src.release(previous);
+        if(airEnabled&&pointer!=null&&stage.interactive()&&!managing&&hasWindowFocus())
+            pointer.accept(f,stage.sensorRotation(),serial);
         if(f.state==current)return;
         current=f.state;
-        Log.i("Prism","Live state="+current);
-        refreshButtons();
-        if(f.lock()>0){
-            mode.setText(f.lock()==2?"双码已锁定":"跟踪中");
-            mode.setTextColor(0xffc3f4ff);hint.setVisibility(View.GONE);
-        }else{
-            mode.setText("实时取景");mode.setTextColor(WHITE);
-            hint.setText(f.tags()==0?"让 02 和 03 同时入镜":f.tags()==1?"已看到 02，请露出下方的 03":f.tags()==2?"已看到 03，请露出上方的 02":"稍微后退，检查顺序、间距和方向");
-            hint.setVisibility(View.VISIBLE);
+        if(capturing){
+            shutter.setEnabled(true);message("正对卡面，让四个角完整入镜，拍摄后可以调整边框");
+            return;
         }
+        Log.i("Prism","Live state="+current);
+        if(f.lock()>0){
+            mode.setText(face!=null?faceName(face):f.lock()==2?"双码已锁定":"跟踪中");
+            mode.setTextColor(0xffc3f4ff);message("");
+        }else{
+            resetAir();mode.setText("实时取景");mode.setTextColor(WHITE);
+            message(f.tags()==1?"请露出下方的 03":f.tags()==2?"请露出上方的 02":
+                "将已录入的卡片放在画面左侧，保持图案清晰");
+        }
+    }
+    private void resetAir(){
+        serial++;dwell.reset();stage.removeCallbacks(stalePointer);
+        stage.widgets.pointing=false;stage.widgets.progress=0;stage.widgets.hover=-1;
+    }
+    private void openPointer(){
+        if(pointer==null)pointer=new AirPointer(this,this);
+    }
+    private void closePointer(){
+        if(pointer!=null){pointer.close();pointer=null;}
+        resetAir();
+    }
+    private void chooseSpeed(){
+        resetAir();
+        String[] items={"快速     0.30 秒","均衡     0.45 秒","稳定     0.65 秒","慢速     0.90 秒"};
+        new AlertDialog.Builder(this).setTitle("隔空点击 · 停留时长")
+            .setSingleChoiceItems(items,speed,(d,i)->{
+                speed=i;dwell.duration(DELAYS[i]);resetAir();
+                getPreferences(MODE_PRIVATE).edit().putInt("air.speed",i).apply();
+                d.dismiss();
+            }).setNegativeButton("取消",null).show();
+    }
+    private void toggleAir(){
+        airEnabled=!airEnabled;
+        if(!airEnabled){closePointer();restyle();stage.invalidate();return;}
+        toast("只伸食指，停留 "+SECONDS[speed]+" 秒后移开。长按「隔空」可调整时长。");
+        if(live){openPointer();restyle();}else requestCamera(false);
+    }
+    @Override public void error(AirPointer source){
+        if(source!=pointer)return;
+        airEnabled=false;closePointer();restyle();toast("隔空识别暂不可用，可继续触屏操作");
+    }
+    @Override public void detected(AirPointer source,long sequence,long t,float[] corners,float[] xy){
+        if(source!=pointer||!resumed||serial!=sequence||!stage.interactive()||!hasWindowFocus()||managing)return;
+        WidgetState ui=stage.widgets;
+        boolean pointing=xy!=null&&Stage.now()-t<450&&stage.toPanel(xy,corners);
+        int key=-1;
+        if(pointing){
+            if(ui.pointing && Math.hypot(xy[0]-ui.cursorX,xy[1]-ui.cursorY)<16){
+                ui.cursorX=.45f*ui.cursorX+.55f*xy[0];ui.cursorY=.45f*ui.cursorY+.55f*xy[1];
+            }else{ui.cursorX=xy[0];ui.cursorY=xy[1];}
+            key=stage.hit(ui.cursorX,ui.cursorY);
+        }
+        ui.pointing=pointing;ui.hover=key;
+        boolean fire=dwell.offer(key,t);
+        ui.progress=dwell.progress;
+        if(fire)activate(key,true);
+        stage.removeCallbacks(stalePointer);if(pointing)stage.postDelayed(stalePointer,430);
+        stage.invalidate();
     }
 }

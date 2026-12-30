@@ -11,8 +11,18 @@ final class ScanLayer {
     final Canvas c=new Canvas(src);
     final Matrix rect=new Matrix();
     final float[] to={0,0,W,0,W,H,0,H},from=new float[8];
+    private final float[] bounds={-24,-74,220,-74,220,74,-24,74};
     final Paint p=new Paint(Paint.FILTER_BITMAP_FLAG|Paint.ANTI_ALIAS_FLAG);
     final RectF box=new RectF(25,-44,131,49);
+    private final float[] q={box.left,box.top,box.right,box.top,box.right,box.bottom,box.left,box.bottom};
+    private VisualLook material;
+    Shader halo;
+    void look(VisualLook s){
+        material=s;
+        int clear=s.accent&0xffffff;
+        halo=new LinearGradient(0,-7,0,4,new int[]{clear,0x52000000|clear,clear},
+                new float[]{0,.63f,1},Shader.TileMode.CLAMP);
+    }
     final float[] dots=new float[W*H*2],bright=new float[W*H*2];
     int count;
     long last=-100;
@@ -20,11 +30,7 @@ final class ScanLayer {
         if(now-last<48)return;
         last=now;
         // Express sample bounds in the physical coordinates of the projected rectangle.
-        float l=box.left,r=box.right,t=box.top,b=box.bottom;
-        float[] q={l,t,r,t,r,b,l,b};
-        for(int i=0;i<8;i+=2){from[i]=q[i];from[i+1]=q[i+1];}
-        float[] bounds={-24,-74,220,-74,220,74,-24,74};
-        rect.setPolyToPoly(bounds,0,f.v,0,4);rect.mapPoints(from);
+        if(!rect.setPolyToPoly(bounds,0,f.v,0,4))return;rect.mapPoints(from,q);
         if(!rect.setPolyToPoly(from,0,to,0,4))return;
         src.eraseColor(0xff060a0e);p.setAlpha(255);c.drawBitmap(f.image,rect,p);
         src.getPixels(pixels,0,W,0,0,W,H);
@@ -44,10 +50,11 @@ final class ScanLayer {
         }
         edges.setPixels(pixels,0,W,0,0,W,H);
     }
-    void draw(Canvas layer,long t,float sweep){
-        p.setAlpha(205);layer.drawBitmap(src,null,box,p);
+    void draw(Canvas layer,long t,float sweep,boolean frozen){
+        p.setAlpha(frozen?255:205);layer.drawBitmap(src,null,box,p);
         layer.save();layer.clipRect(box.left,box.top,box.right,box.top+box.height()*sweep);
-        p.setAlpha(234);layer.drawBitmap(edges,null,box,p);layer.restore();
+        p.setColorFilter(material.sphere);
+        p.setAlpha(234);layer.drawBitmap(edges,null,box,p);layer.restore();p.setColorFilter(null);
         int n=0,m=0;
         double a=.53*Math.sin(.00138*t),sc=Math.cos(a),sn=Math.sin(a);
         for(int y=2;y<H-2;y+=2)for(int x=2;x<W-2;x+=2){
@@ -57,7 +64,7 @@ final class ScanLayer {
             if(value>63){bright[m++]=sx;bright[m++]=sy;}
             else if(x%4==0){dots[n++]=sx;dots[n++]=sy;}
         }
-        p.setColor(0x9477bdec);p.setStrokeWidth(.36f);layer.drawPoints(dots,0,n,p);
-        p.setStrokeWidth(.62f);p.setColor(0xffb9f4ff);layer.drawPoints(bright,0,m,p);
+        p.setColor(VisualLook.alpha(material.secondary,147));p.setStrokeWidth(.36f);layer.drawPoints(dots,0,n,p);
+        p.setStrokeWidth(.62f);p.setColor(material.bright);layer.drawPoints(bright,0,m,p);
     }
 }

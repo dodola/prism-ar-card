@@ -17,6 +17,21 @@ final class Symbol extends Drawable{
     public void draw(Canvas c){
         c.save();Rect r=getBounds();c.translate(r.left,r.top);c.scale(r.width()/24f,r.height()/24f);
         switch(key){
+            case "tune":
+                trace(c,3,7,6,7);trace(c,12,7,21,7);c.drawCircle(9,7,2.8f,p);
+                trace(c,3,17,12,17);trace(c,18,17,21,17);c.drawCircle(15,17,2.8f,p);break;
+            case "cards":
+                c.drawRoundRect(6,5,22,20,2,2,p);
+                trace(c,3,16,2,4,4,2,17,2);
+                trace(c,10,10,18,10);trace(c,10,14,15,14);break;
+            case "point":
+                c.drawArc(3,1,13,11,158,222,false,p);
+                trace(c,6,14,6,6,7,5,9,5,10,6,10,12,11,10,14,10,15,12,17,11,19,12,20,15,18,21,9,21,3,16,3,14,5,13,8,15);
+                break;
+            case "flip":
+                trace(c,5,10,5,7,8,4,20,4,17,1);trace(c,20,4,17,7);
+                trace(c,19,14,19,17,16,20,4,20,7,23);trace(c,4,20,7,17);
+                c.drawRoundRect(9,8,15,16,1,1,p);break;
             case "prism":
                 p.setColor(0xffb7eaff);trace(c,9,5,20,3,22,5,22,19,20,21,9,19);
                 p.setColor(0xffffffff);p.setStrokeWidth(3);trace(c,6,5,2,5,2,19,6,19);

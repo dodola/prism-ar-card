@@ -1,0 +1,8 @@
+The Android native engine uses OpenCV 4.13.0 from org.opencv:opencv.
+https://github.com/opencv/opencv/tree/4.13.0
+The two unmodified MediaPipe ONNX models are provided by OpenCV Zoo contributors.
+https://github.com/opencv/opencv_zoo/tree/main/models/palm_detection_mediapipe
+https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe
+Files palm_detection_mediapipe_2023feb.onnx and handpose_estimation_mediapipe_2023feb.onnx.
+The OpenCV and model distributions use the Apache License 2.0 in OpenCV-License.txt.
+This independent project is not affiliated with M5Stack. Card artwork belongs to its respective owners.

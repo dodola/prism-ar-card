@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "id": "fitness.water",
+  "version": 1,
+  "name": "饮水记录",
+  "tag": "WATER",
+  "description": "每次记录 250 mL。可在 JSON 中调整杯量和个人显示目标。",
+  "accent": "ice",
+  "variables": [
+    {
+      "id": "water",
+      "min": 0,
+      "max": 9999,
+      "initial": 0
+    }
+  ],
+  "fields": [
+    {
+      "title": "累计饮水",
+      "source": "water",
+      "unit": "mL",
+      "goal": 2000
+    }
+  ],
+  "buttons": [
+    {
+      "title": "减一杯",
+      "actions": [
+        {
+          "op": "sub",
+          "var": "water",
+          "value": 250
+        }
+      ]
+    },
+    {
+      "title": "清零",
+      "actions": [
+        {
+          "op": "reset",
+          "var": "water"
+        }
+      ]
+    },
+    {
+      "title": "加一杯",
+      "color": "ice",
+      "actions": [
+        {
+          "op": "add",
+          "var": "water",
+          "value": 250
+        }
+      ]
+    }
+  ]
+}

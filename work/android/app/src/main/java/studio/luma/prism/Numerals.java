@@ -3,9 +3,15 @@ import android.graphics.*;
 
 /** Geometric display figures on a 16 x 30 unit centreline, optically corrected. */
 final class Numerals {
-    private final Path[] paths=new Path[10];
-    private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+    // One high-resolution alpha atlas keeps the exact stroke and glow at any tilt.
+    private static final int SCALE=9,CW=28*SCALE,CH=42*SCALE;
+    private final Bitmap atlas=Bitmap.createBitmap(5*CW,2*CH,Bitmap.Config.ALPHA_8);
+    private final Rect[] source=new Rect[10];
+    private final RectF box=new RectF();
+    private final Paint filter=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     Numerals(){
+        final Path[] paths=new Path[10];
+        final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
         for(int i=0;i<10;i++)paths[i]=new Path();
         Path d=paths[0];d.addRoundRect(0,0,16,30,5.15f,5.15f,Path.Direction.CW);
         d.moveTo(1.5f,27);d.lineTo(14.5f,3);
@@ -25,16 +31,24 @@ final class Numerals {
         Matrix reflect=new Matrix();reflect.setRotate(180,8,15);
         paths[6].transform(reflect,paths[9]);
         pen.setStyle(Paint.Style.STROKE);pen.setStrokeJoin(Paint.Join.ROUND);pen.setStrokeCap(Paint.Cap.ROUND);
+        Canvas tile=new Canvas(atlas);
+        for(int i=0;i<10;i++){
+            int x=i%5*CW,y=i/5*CH;
+            source[i]=new Rect(x,y,x+CW,y+CH);
+            tile.save();tile.translate(x+6*SCALE,y+6*SCALE);tile.scale(SCALE,SCALE);
+            pen.setAlpha(25);pen.setStrokeWidth(7.9f);tile.drawPath(paths[i],pen);
+            pen.setAlpha(42);pen.setStrokeWidth(5.5f);tile.drawPath(paths[i],pen);
+            pen.setAlpha(255);pen.setStrokeWidth(3.95f);tile.drawPath(paths[i],pen);
+            tile.restore();
+        }
+        // Keep alpha masks bilinear. Some software GLES drivers cannot mipmap ALPHA_8.
+        atlas.prepareToDraw();
     }
     void draw(Canvas c,int pair,float x,float y,float scale,int color){
-        c.save();c.translate(x,y);c.scale(scale,scale);
-        for(int i=0;i<2;i++){
-            Path d=paths[(i==0?pair/10:pair)%10];
-            pen.setColor(color);pen.setAlpha(25);pen.setStrokeWidth(7.9f);c.drawPath(d,pen);
-            pen.setAlpha(42);pen.setStrokeWidth(5.5f);c.drawPath(d,pen);
-            pen.setAlpha(255);pen.setStrokeWidth(3.95f);c.drawPath(d,pen);
-            c.translate(24.4f,0);
-        }
-        c.restore();
+        filter.setColor(color);
+        box.set(x-6*scale,y-6*scale,x+22*scale,y+36*scale);
+        c.drawBitmap(atlas,source[(pair/10)%10],box,filter);
+        box.offset(24.4f*scale,0);
+        c.drawBitmap(atlas,source[pair%10],box,filter);
     }
 }

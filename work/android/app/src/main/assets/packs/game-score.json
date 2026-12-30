@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "id": "game.score",
+  "version": 1,
+  "name": "双人记分牌",
+  "tag": "MATCH",
+  "description": "分别给主客队加分，翻面或重启后保留本局比分。",
+  "accent": "amber",
+  "variables": [
+    {
+      "id": "home",
+      "min": 0,
+      "max": 99,
+      "initial": 0
+    },
+    {
+      "id": "away",
+      "min": 0,
+      "max": 99,
+      "initial": 0
+    }
+  ],
+  "fields": [
+    {
+      "title": "主队",
+      "source": "home",
+      "digits": 2,
+      "color": "mint"
+    },
+    {
+      "title": "客队",
+      "source": "away",
+      "digits": 2,
+      "color": "amber"
+    }
+  ],
+  "buttons": [
+    {
+      "title": "主队 +1",
+      "color": "mint",
+      "actions": [
+        {
+          "op": "add",
+          "var": "home",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "title": "清零",
+      "actions": [
+        {
+          "op": "reset",
+          "var": "home"
+        },
+        {
+          "op": "reset",
+          "var": "away"
+        }
+      ]
+    },
+    {
+      "title": "客队 +1",
+      "color": "amber",
+      "actions": [
+        {
+          "op": "add",
+          "var": "away",
+          "value": 1
+        }
+      ]
+    }
+  ]
+}

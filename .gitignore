@@ -16,6 +16,9 @@
 /work/android/*
 !/work/android/app/
 !/work/android/build.py
+# Locally supplied recognition references stay out of the public repository.
+/work/android/app/src/main/assets/m5-*.webp
+/work/android/app/src/main/assets/*.onnx
 
 /outputs/*
 !/outputs/Card-Assembly.png

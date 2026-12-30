@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "id": "daily.choice",
+  "version": 1,
+  "name": "今日灵感",
+  "tag": "DISCOVER",
+  "description": "随机抽一个休息小任务，也可以逐项浏览。",
+  "accent": "violet",
+  "variables": [
+    {
+      "id": "task",
+      "min": 0,
+      "max": 7,
+      "initial": 0
+    }
+  ],
+  "fields": [
+    {
+      "title": "休息一下",
+      "source": "task",
+      "choices": [
+        "伸展一下肩颈",
+        "喝一口水",
+        "看一眼窗外",
+        "起身走两步",
+        "和朋友打个招呼",
+        "整理桌面",
+        "画一个小图案",
+        "记下一件开心事"
+      ]
+    }
+  ],
+  "buttons": [
+    {
+      "title": "上一项",
+      "actions": [
+        {
+          "op": "prev",
+          "var": "task"
+        }
+      ]
+    },
+    {
+      "title": "随机抽取",
+      "color": "violet",
+      "actions": [
+        {
+          "op": "pick",
+          "var": "task"
+        }
+      ]
+    },
+    {
+      "title": "下一项",
+      "actions": [
+        {
+          "op": "next",
+          "var": "task"
+        }
+      ]
+    }
+  ]
+}
